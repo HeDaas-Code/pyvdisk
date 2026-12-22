@@ -32,7 +32,7 @@ dev = ["pytest", "setuptools>=61.0"]
 pyvdisk = "pyvdisk.cli:main"
 
 [tool.setuptools]
-packages = ["pyvdisk", "pyvdisk.infrastructure", "pyvdisk.vscript"]
+packages = ["pyvdisk", "pyvdisk.infrastructure", "pyvdisk.micro", "pyvdisk.vscript"]
 
 [tool.setuptools.package-data]
 pyvdisk = ["py.typed"]
