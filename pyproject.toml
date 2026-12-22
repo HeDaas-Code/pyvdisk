@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyvdisk"
-version = "0.5.0"
+version = "0.6.0"
 description = "纯 Python 虚拟磁盘、文件系统、向量数据盘与时序日志盘"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -20,6 +20,7 @@ dependencies = []
 # VectorDisk still answers exact queries, in linear time.
 vector = ["hnswlib>=0.8.0"]
 fuse = ["fusepy"]
+wasm = ["wasmtime>=15"]
 # Test tooling only.  The accelerator deliberately lives in its own extra: this
 # job is what installs the package for every test run, including the
 # no-dependencies job, which installs ".[dev]" and then asserts that no

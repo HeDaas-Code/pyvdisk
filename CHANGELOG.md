@@ -3,6 +3,15 @@
 记录用户可见的变更。版本号与 `pyproject.toml` 的 `version` 一致；更早的历史见 git 提交。
 本文件从 issue #1（核心缺口复盘）的修复开始维护，条目按该清单的编号标注。
 
+## [0.6.0] - 2026-12-23
+
+### 新增 — WASM 与系统层（P3）
+- **`WasmExecutor`**（`pyvdisk/micro/executors/wasm.py`）：基于可选依赖 `wasmtime` 的 WASI 执行器；支持 WAT/`_start`、WASI argv/env/stdin/stdout/stderr、fuel 上限与内存上限。核心仍零依赖；未安装 wasmtime 时用例 skip。
+- **`GuestVFS`**（`pyvdisk/micro/vfs.py`）：`/input`、`/output`、`/tmp` 挂载表，`..` 越界拒绝、快照、摘要与文件清单。
+- **`MicroCheckpointStore`**（`pyvdisk/micro/checkpoint.py`）：checkpoint 镜像 v1（run_id、内存摘要、VFS 摘要、link table），原子写入与校验。
+- **`SyscallBroker`**（`pyvdisk/micro/syscall.py`）：decode → lift → authorize → dispatch → convert → audit 顺序与钩子；权限拒绝返回 `MS_ECAPABILITY`。
+- **依赖**：新增 extra `wasm = ["wasmtime>=15"]`。
+
 ## [0.5.0] - 2026-12-23
 
 ### 新增 — VScript 执行器与服务契约（P2）
