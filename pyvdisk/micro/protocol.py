@@ -51,6 +51,7 @@ class ExecutionResult:
     error: str = ""
     duration_ms: int = 0
     value: Any = None
+    artifacts: Tuple[Dict[str, Any], ...] = ()
 
     def as_dict(self):
         # type: () -> Dict[str, Any]
