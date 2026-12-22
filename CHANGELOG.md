@@ -3,6 +3,14 @@
 记录用户可见的变更。版本号与 `pyproject.toml` 的 `version` 一致；更早的历史见 git 提交。
 本文件从 issue #1（核心缺口复盘）的修复开始维护，条目按该清单的编号标注。
 
+## [0.7.0] - 2026-12-23
+
+### 新增 — 宿主执行与桥接（P4）
+- **`HostProcessExecutor`**（`pyvdisk/micro/executors/host_process.py`）：NATIVE 后端；临时工作根、`/input` 注入、`output` 产物清单、环境覆盖、墙钟超时与退出码。
+- **`ProviderBridge`**（`pyvdisk/micro/bridge.py`）：按 `ProviderManifest` 通过 ctypes 只暴露声明的纯函数；缓冲区复制，缺失库/符号返回 `MS_ELINK`，调用失败返回 `MS_EIO`。
+- **`check_closure`**（`pyvdisk/micro/closure.py`）：runtime/版本/ABI/架构、Guest 库、Host Provider 与能力授予的依赖闭包判定，输出 `Verdict` 与闭包哈希。
+- **结果扩展**：`ExecutionResult.artifacts` 记录输出文件路径、大小与 sha256。
+
 ## [0.6.0] - 2026-12-23
 
 ### 新增 — WASM 与系统层（P3）
