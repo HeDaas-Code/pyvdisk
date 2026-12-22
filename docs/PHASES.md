@@ -6,7 +6,7 @@
 |---|---|---|---|
 | P0 | 协议冻结（`pyvdisk/micro/` 骨架） | gate_passed | `.gate/P0.json`（连续两次 PASS） |
 | P1 | DataDisk 补偿/截断修复 | gate_passed | `.gate/P1.json`（连续两次 PASS） |
-| P2 | VScript 统一到 ms-abi-1 + ExecutionService 契约 | planned | `.gate/P2.json` |
+| P2 | VScript 统一到 ms-abi-1 + ExecutionService 契约 | gate_passed | `.gate/P2.json`（连续两次 PASS） |
 | P3 | WASM 执行器 + Syscall Broker + Guest VFS + 最小检查点 | planned | `.gate/P3.json` |
 | P4 | 宿主进程执行器 + Host Provider Bridge + 依赖闭包 | planned | `.gate/P4.json` |
 | P5 | PE/EXE 子集预研（解析器，需人工 go/no-go） | planned | `.gate/P5.json` |
