@@ -12,6 +12,17 @@ from .wal import WriteAheadLog, decode_records
 
 class DataDiskError(RuntimeError):
     """Raised for invalid or unmounted data disks."""
+
+class CompensationError(DataDiskError):
+    """Raised when an in-process abort could not undo every mutation.
+
+    The durable undo entries stay in the WAL and are retried on the next mount;
+    callers must not treat the transaction as settled.
+    """
+    def __init__(self, message, failures=None):
+        super().__init__(message)
+        self.failures=list(failures or ())
+
 class _Missing: pass
 MISSING = _Missing()
 def _json(v): return json.dumps(v, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
@@ -160,14 +171,17 @@ class MetadataTransaction(AbstractContextManager):
             self._compensated=True
             self.owner._append_metadata_wal({"kind":"compensated","txid":self.txid})
     def _unwind_fs(self):
+        """Undo journaled mutations; return failures instead of swallowing them."""
         vfs=getattr(self.owner, "vfs", None)
-        if vfs is None: return
+        if vfs is None: return []
+        failures=[]
         for entry in reversed(self._fs_journal):
             try: _apply_undo(vfs, entry)
-            except Exception:
-                # best-effort; recovery replays the durable log and retries
-                pass
-        self._mark_compensated()
+            except Exception as exc:
+                # The undo entry is already durable; leave it for the next recovery.
+                failures.append({"stage":"undo","entry_kind":entry[0],"error":repr(exc)})
+        if not failures: self._mark_compensated()
+        return failures
     def _detach(self):
         vfs=getattr(self.owner, "vfs", None)
         if vfs is not None and getattr(vfs, "_tx_stack", None) and vfs._tx_stack and vfs._tx_stack[-1] is self:
@@ -220,11 +234,13 @@ class MetadataTransaction(AbstractContextManager):
                 except Exception: pass
             self.owner._append_metadata_wal({"kind":"abort","txid":self.txid})
             self.owner._transaction_state(self.txid, "aborted")
-            self._unwind_fs()
+            failures=self._unwind_fs()
+            if failures: self.owner._compensation_failures=failures
             self._fs_journal.clear(); self._detach(); self._maybe_checkpoint()
             self.closed=True
             raise
     def abort(self):
+        failures=[]
         if not self.closed:
             if not any(r.get("txid")==self.txid and r.get("kind") in ("commit", "abort") for r in self.owner._wal_records()):
                 self.owner._append_metadata_wal({"kind":"abort","txid":self.txid})
@@ -234,13 +250,21 @@ class MetadataTransaction(AbstractContextManager):
                 # 只等挂载恢复重放日志——否则进程内 abort 后它的事务性副作用会留下来。
                 self._persist_intents()
                 self._dispatch_participant_abort()
-            self._unwind_fs()
+            failures=self._unwind_fs()
             self._fs_journal.clear(); self._detach(); self._maybe_checkpoint()
             self.closed=True
+        if failures:
+            self.owner._compensation_failures=failures
+            raise CompensationError("transaction compensation incomplete: %s" % self.txid, failures)
         return self
     def __exit__(self,exc_type,exc,tb):
         if exc_type is None:self.commit()
-        else:self.abort()
+        else:
+            try: self.abort()
+            except CompensationError:
+                # The original exception is the primary failure; the WAL still holds
+                # the undo entries and the next mount retries them.
+                pass
         return False
 
 def _snapshot_dir(vfs, path):
@@ -502,25 +526,37 @@ class DataDisk:
                 if missing:state.pop(op["key"],None)
                 else:state[op["key"]]=value
         self._atomic_json(self.METADATA,state); self._metadata=state
-        report={"compensated":[],"committed":[],"aborted":[],"participants":[]}
+        report={"compensated":[],"committed":[],"aborted":[],"participants":[],"failed":[]}
         for tid in sorted(order,key=order.get):
             if tid in done:
                 report["committed"].append(tid); continue
             if tid in aborted: report["aborted"].append(tid)
             if tid not in compensated:
+                failures=[]
                 for entry in reversed(undo.get(tid,[])):
                     try: _apply_undo(self.vfs,entry)
-                    except Exception: pass
-                # Written last so a crash during compensation simply replays it.
-                self._append_metadata_wal({"kind":"compensated","txid":tid})
-                compensated.add(tid); report["compensated"].append(tid)
+                    except Exception as exc:
+                        failures.append({"stage":"undo","entry_kind":entry[0],"error":repr(exc)})
+                if failures:
+                    # Do NOT write ``compensated``: the durable log is replayed again.
+                    report["failed"].append({"txid":tid,"errors":failures})
+                else:
+                    # Written last so a crash during compensation simply replays it.
+                    self._append_metadata_wal({"kind":"compensated","txid":tid})
+                    compensated.add(tid); report["compensated"].append(tid)
+            # Participant intents are replayed on every mount until the log is
+            # truncated; abort must be idempotent, and a failure here also blocks
+            # truncation because the participant's side effects may still be live.
             for name,payload in intents.get(tid,()):
                 participant=self._resolve_recovery_participant(name)
                 if participant is None: continue
                 try:
                     participant.abort(tid,tuple(payload))
                     report["participants"].append({"txid":tid,"participant":name})
-                except Exception: pass
+                except Exception as exc:
+                    report["failed"].append(
+                        {"txid":tid,"errors":[{"stage":"participant","participant":name,"error":repr(exc)}]}
+                    )
         self._recovery_report=report
         return report
     def recovery_report(self):
@@ -544,7 +580,10 @@ class DataDisk:
             try:
                 records=len(self._wal_records())
                 if not records: return self._wal_checkpoint
-                self._recover_transactions()
+                report=self._recover_transactions()
+                if report.get("failed"):
+                    txids=sorted({item["txid"] for item in report["failed"]})
+                    raise DataDiskError("compensation incomplete: %s" % ", ".join(txids))
                 self.wal.truncate()
                 info={"truncated_records":records,"truncated_at_ns":time.time_ns(),"remaining_bytes":self.wal.size(),"truncated":self._recovery_report}
                 self._atomic_json(self.WAL_CHECKPOINT,info); self._sync()
@@ -578,7 +617,7 @@ class DataDisk:
                 self.checkpoints=CheckpointStore(self.vfs); self.wal=WriteAheadLog(self.vfs); self._metadata=self._read_json(self.METADATA,{})
                 self._wal_checkpoint=self._read_json(self.WAL_CHECKPOINT,self._wal_checkpoint)
                 if self.vfs.exists(self.WAL) and self._wal_records():self._recover_transactions()
-                elif self._recovery_report is None:self._recovery_report={"compensated":[],"committed":[],"aborted":[],"participants":[]}
+                elif self._recovery_report is None:self._recovery_report={"compensated":[],"committed":[],"aborted":[],"participants":[],"failed":[]}
                 self._mounted=True; return self
             except Exception:self.vfs.close(); raise
     open=mount
