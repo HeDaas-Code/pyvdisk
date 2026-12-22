@@ -3,12 +3,15 @@
 记录用户可见的变更。版本号与 `pyproject.toml` 的 `version` 一致；更早的历史见 git 提交。
 本文件从 issue #1（核心缺口复盘）的修复开始维护，条目按该清单的编号标注。
 
-## [未发布]
+## [0.4.1] - 2026-12-23
 
 ### 新增 — 微系统协议骨架（P0）
 - **`pyvdisk/micro/`**：ms-abi-1 协议层。包含稳定错误码 `ErrorCode`、调用信封 `CallEnvelope`、系统调用编号表 `Syscall`、Guest 句柄编码与 `HandleTable`（type/generation/slot）、协议对象记录、能力衰减规则，以及 Runtime / Program / Provider 三类 manifest 的严格解析与执行器注册协商（`ExecutorRegistry`）。
 - **文档**：新增 `docs/MICRO_ABI.md`，冻结 ABI 常量、错误码、句柄位域、syscall 编号与 manifest 字段。
 - **门禁**：新增 `tools/phase_gate.py` 与 `docs/PHASES.md`，阶段化推进以机器门禁与两次连续通过为收敛条件。
+
+### 修复 — 补偿失败语义（P1）
+- `DataDisk` 的补偿失败不再被吞掉：`_apply_undo` 或 participant `abort` 失败时不写 `compensated`，`checkpoint_wal()` 拒绝截断并抛 `DataDiskError`；恢复报告新增 `failed` 明细，故障修复后可重试完成补偿。
 
 ## [0.4.0] - 2026-09-30
 

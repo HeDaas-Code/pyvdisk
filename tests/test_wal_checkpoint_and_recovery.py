@@ -204,7 +204,7 @@ def test_close_checkpoint_truncates_a_settled_log(tmp_path):
         # Committed work is published, so it needs no redo after a checkpoint.
         assert reopened.get_metadata("answer") == 42
         assert reopened.fs.read_file("/keep.txt") == b"changed"
-        assert reopened.recovery_report() == {"compensated": [], "committed": [], "aborted": [], "participants": []}
+        assert reopened.recovery_report() == {"compensated": [], "committed": [], "aborted": [], "participants": [], "failed": []}
     finally:
         reopened.close()
 
