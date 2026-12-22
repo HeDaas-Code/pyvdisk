@@ -3,6 +3,14 @@
 记录用户可见的变更。版本号与 `pyproject.toml` 的 `version` 一致；更早的历史见 git 提交。
 本文件从 issue #1（核心缺口复盘）的修复开始维护，条目按该清单的编号标注。
 
+## [0.5.0] - 2026-12-23
+
+### 新增 — VScript 执行器与服务契约（P2）
+- **`VScriptExecutor`**（`pyvdisk/micro/executors/vscript.py`）：把 VScript 作为首个 SCRIPT 执行器接入 ms-abi-1；支持内联源码或从 DataDisk 读取入口文件，参数、stdout 与墙钟/输出预算映射到 VScript `Policy`。
+- **`MicroExecutionService`**（`pyvdisk/micro/service.py`）：`submit`/`enqueue`/`run_next`/`status`/`cancel`/`logs`/`inspect`；复用 `RunStateStore` 与 `DurableQueue`，以 `operation_id` 做幂等键，记录终态结果。
+- **`ExecutionRequest`/`ExecutionResult`**（`protocol.py`）与 `SyscallDispatcher`（`syscall.py`）骨架；`clock.monotonic`、`clock.sleep` 已注册，其余系统调用返回 `MS_ENOSYS`。
+- **测试**：VScript 直接运行与执行器输出逐字节一致；队列入队/领取/完成；`operation_id` 幂等；取消与日志查询。
+
 ## [0.4.1] - 2026-12-23
 
 ### 新增 — 微系统协议骨架（P0）

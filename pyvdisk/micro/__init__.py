@@ -66,6 +66,8 @@ from .registry import (
     Negotiation,
     Rejection,
 )
+from .protocol import ExecutionLimits, ExecutionRequest, ExecutionResult
+from .syscall import SyscallDispatcher, SyscallResult, default_dispatcher
 
 __all__ = [
     "ABI_VERSION",
@@ -126,4 +128,10 @@ __all__ = [
     "ExecutorState",
     "Negotiation",
     "Rejection",
+    "ExecutionLimits",
+    "ExecutionRequest",
+    "ExecutionResult",
+    "SyscallDispatcher",
+    "SyscallResult",
+    "default_dispatcher",
 ]
