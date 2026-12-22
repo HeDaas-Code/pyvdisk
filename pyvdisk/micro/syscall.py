@@ -83,3 +83,38 @@ def default_dispatcher():
     dispatcher.register(int(Syscall.CLOCK_MONOTONIC), _clock_monotonic)
     dispatcher.register(int(Syscall.CLOCK_SLEEP), _clock_sleep)
     return dispatcher
+
+
+class SyscallBroker:
+    """Six-stage entry point: decode, lift, authorize, dispatch, convert, audit.
+
+    P3 keeps lift/convert as hooks (handles and buffers arrive with the full
+    VFS); the ordering and the audit boundary are already fixed here.
+    """
+
+    def __init__(self, dispatcher=None, *, authorize=None, lift=None, audit=None):
+        self.dispatcher = dispatcher or default_dispatcher()
+        self.authorize = authorize
+        self.lift = lift
+        self.audit = audit
+
+    def dispatch(self, envelope, context=None):
+        # type: (CallEnvelope, Any) -> SyscallResult
+        # 1. decode
+        envelope.validate()
+        # 2. lift (hook): guest handles/paths to system objects
+        if self.lift is not None:
+            context = self.lift(envelope, context)
+        # 3. authorize
+        if self.authorize is not None and not self.authorize(envelope, context):
+            raise MSError(
+                ErrorCode.MS_ECAPABILITY,
+                "syscall denied by capability policy",
+                detail={"syscall": syscall_name(int(envelope.syscall_nr))},
+            )
+        # 4. dispatch
+        result = self.dispatcher.dispatch(envelope, context)
+        # 5. convert + 6. audit
+        if self.audit is not None:
+            self.audit(envelope, result, context)
+        return result
