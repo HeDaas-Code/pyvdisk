@@ -1,0 +1,81 @@
+{
+  "core-state": [
+    "pyvdisk/core/__init__.py",
+    "pyvdisk/core/state.py",
+    "pyvdisk/core/records.py",
+    "pyvdisk/core/schema.py",
+    "pyvdisk/core/capability.py",
+    "pyvdisk/core/policy.py",
+    "tests/test_core_schema.py",
+    "tests/test_core_state.py",
+    "tests/test_core_records.py",
+    "tests/test_capability_registry.py",
+    "tests/test_policy.py",
+    "tests/fixtures_agent_core.py"
+  ],
+  "core-events": [
+    "pyvdisk/core/events.py",
+    "pyvdisk/core/event_log.py",
+    "tests/test_event_replay.py"
+  ],
+  "proto-envelope": [
+    "pyvdisk/protocol/__init__.py",
+    "pyvdisk/protocol/envelopes.py",
+    "pyvdisk/protocol/topics.py",
+    "tests/test_protocol_envelopes.py"
+  ],
+  "proto-lifecycle": [
+    "pyvdisk/protocol/lifecycle.py",
+    "pyvdisk/protocol/node.py",
+    "tests/test_protocol_lifecycle.py"
+  ],
+  "rt-task": [
+    "pyvdisk/runtime/__init__.py",
+    "pyvdisk/runtime/task.py",
+    "pyvdisk/runtime/tasks.py",
+    "tests/test_task_runtime.py",
+    "tests/test_task_recovery.py"
+  ],
+  "rt-dispatch": [
+    "pyvdisk/runtime/dispatch.py",
+    "pyvdisk/runtime/actions.py",
+    "tests/test_action_dispatch.py"
+  ],
+  "dev-registry": [
+    "pyvdisk/device/__init__.py",
+    "pyvdisk/device/registry.py",
+    "pyvdisk/device/local.py",
+    "tests/test_device_agent.py"
+  ],
+  "dev-remote": [
+    "pyvdisk/device/remote.py",
+    "pyvdisk/device/sync.py",
+    "pyvdisk/device/transport.py",
+    "tests/test_device_reconnect.py",
+    "tests/test_e2e_cross_device.py"
+  ],
+  "mem-store": [
+    "pyvdisk/memory/__init__.py",
+    "pyvdisk/memory/store.py",
+    "pyvdisk/memory/conflict.py",
+    "tests/test_memory_records.py"
+  ],
+  "mem-context": [
+    "pyvdisk/memory/context.py",
+    "tests/test_memory_context.py"
+  ],
+  "gate-tools": [
+    "tools/phase_gate.py",
+    "tools/swarm_check.py",
+    "tools/ownership.json",
+    "pyproject.toml",
+    "uv.lock"
+  ],
+  "docs": [
+    "docs/",
+    "examples/",
+    "README.md",
+    "CHANGELOG.md",
+    "MANIFEST.in"
+  ]
+}

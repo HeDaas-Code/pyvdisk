@@ -1,0 +1,49 @@
+PyVDisk Agent Core — 阶段门禁证据
+生成时间: 2026-12-23T21:56:35+08:00
+HEAD: 41d332e
+
+== 全量测试 ==
+924 passed, 9 skipped, 2 warnings, 35 subtests passed in 8.44s
+
+== 各阶段门禁 ==
+[P0] target tests ...... PASS (2 files, 57 passed, 35 subtests passed)
+[P0] full suite ........ PASS (924 passed, 9 skipped, 2 warnings, 35 subtests passed)
+[P0] zero-dep import ... PASS
+[P0] compileall ........ PASS
+[P0] GATE .............. PASS
+
+[P1] target tests ...... PASS (3 files, 95 passed)
+[P1] full suite ........ PASS (924 passed, 9 skipped, 2 warnings, 35 subtests passed)
+[P1] zero-dep import ... PASS
+[P1] compileall ........ PASS
+[P1] GATE .............. PASS
+
+[P2] target tests ...... PASS (3 files, 59 passed)
+[P2] full suite ........ PASS (924 passed, 9 skipped, 2 warnings, 35 subtests passed)
+[P2] zero-dep import ... PASS
+[P2] compileall ........ PASS
+[P2] GATE .............. PASS
+
+[P3] target tests ...... PASS (2 files, 51 passed)
+[P3] full suite ........ PASS (924 passed, 9 skipped, 2 warnings, 35 subtests passed)
+[P3] zero-dep import ... PASS
+[P3] compileall ........ PASS
+[P3] GATE .............. PASS
+
+[P4] target tests ...... PASS (2 files, 32 passed)
+[P4] full suite ........ PASS (924 passed, 9 skipped, 2 warnings, 35 subtests passed)
+[P4] zero-dep import ... PASS
+[P4] compileall ........ PASS
+[P4] GATE .............. PASS
+
+[P5] target tests ...... PASS (1 files, 7 passed)
+[P5] full suite ........ PASS (924 passed, 9 skipped, 2 warnings, 35 subtests passed)
+[P5] zero-dep import ... PASS
+[P5] compileall ........ PASS
+[P5] GATE .............. PASS
+
+== demo ==
+AGENT CORE DEMO: PASS
+
+== 所有权检查 ==
+OK
