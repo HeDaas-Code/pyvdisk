@@ -22,6 +22,7 @@ class ExecutionLimits:
 @dataclass(frozen=True)
 class ExecutionRequest:
     program_id: str
+    format: str = "vscript"
     operation_id: str = ""
     run_id: str = ""
     source: str = ""

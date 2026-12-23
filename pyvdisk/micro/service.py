@@ -55,7 +55,7 @@ class MicroExecutionService:
         # type: (ExecutionRequest) -> ProgramManifest
         return ProgramManifest(
             program_id=request.program_id,
-            format="vscript",
+            format=request.format,
             architecture="host",
             abi="ms-abi-1",
             entry="<request>",
@@ -113,6 +113,7 @@ class MicroExecutionService:
             "run_id": run_id,
             "operation_id": operation_id,
             "program_id": request.program_id,
+            "format": request.format,
             "source": request.source,
             "parameters": dict(request.parameters or {}),
             "env": dict(request.env or {}),
@@ -158,6 +159,7 @@ class MicroExecutionService:
         )
         return ExecutionRequest(
             program_id=payload.get("program_id", ""),
+            format=payload.get("format", "vscript"),
             operation_id=payload.get("operation_id", ""),
             run_id=payload.get("run_id", ""),
             source=payload.get("source", ""),

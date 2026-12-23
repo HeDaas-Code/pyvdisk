@@ -3,6 +3,14 @@
 记录用户可见的变更。版本号与 `pyproject.toml` 的 `version` 一致；更早的历史见 git 提交。
 本文件从 issue #1（核心缺口复盘）的修复开始维护，条目按该清单的编号标注。
 
+## [0.9.0] - 2026-12-23
+
+### 新增 — WebView 执行器（P6）
+- **`WebViewExecutor`**（`pyvdisk/micro/executors/webview.py`）：以 headless 浏览器引擎运行网页为核心的 Guest 程序；页面由临时本地 origin 从 Guest VFS 提供，支持 `fetch` 同源资源、DOM/JS 结果回读与墙钟超时。
+- **浏览器发现**：`PYVDISK_WEBVIEW_BROWSER` 或 PATH 中的 Chrome/Chromium/Edge；找不到返回 `MS_ENOSYS`，不静默降级。
+- **协议扩展**：`ExecutorKind.WEB`、`ExecutionRequest.format`；`MicroExecutionService` 按请求格式构建 manifest，可注入 `WebViewExecutor` 执行 `format=web`。
+- **测试**：内联 HTML/JS、资源 `fetch`、无限脚本超时、缺失浏览器、服务分发。
+
 ## [0.8.0] - 2026-12-23
 
 ### 新增 — PE/EXE 子集预研（P5）
