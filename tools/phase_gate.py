@@ -47,6 +47,7 @@ PHASE_TESTS = {
         "tests/test_micro_closure.py",
     ],
     "P5": ["tests/test_micro_pe_loader.py"],
+    "P6": ["tests/test_micro_webview.py"],
 }
 
 PHASE_IMPORTS = {
@@ -56,6 +57,7 @@ PHASE_IMPORTS = {
     "P3": ["pyvdisk.micro"],
     "P4": ["pyvdisk.micro"],
     "P5": ["pyvdisk.micro.pe"],
+    "P6": ["pyvdisk.micro.executors.webview"],
 }
 
 

@@ -10,6 +10,7 @@
 | P3 | WASM 执行器 + Syscall Broker + Guest VFS + 最小检查点 | gate_passed | `.gate/P3.json`（连续两次 PASS） |
 | P4 | 宿主进程执行器 + Host Provider Bridge + 依赖闭包 | gate_passed | `.gate/P4.json`（连续两次 PASS） |
 | P5 | PE/EXE 子集预研（解析器，需人工 go/no-go） | gate_passed | `.gate/P5.json`（连续两次 PASS） |
+| P6 | WebView 执行器（网页为核心的程序） | gate_passed | `.gate/P6.json`（连续两次 PASS） |
 
 状态取值：`planned` → `in_progress` → `gate_failed` → `in_progress` → `gate_passed` → `tagged`。
 

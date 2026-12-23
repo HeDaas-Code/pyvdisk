@@ -14,6 +14,7 @@ class ExecutorKind(Enum):
     WASM = "WASM"
     SCRIPT = "SCRIPT"
     EMULATED = "EMULATED"
+    WEB = "WEB"
 
 
 class ExecutorState(Enum):
