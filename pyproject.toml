@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyvdisk"
-version = "0.7.0"
+version = "0.8.0"
 description = "纯 Python 虚拟磁盘、文件系统、向量数据盘与时序日志盘"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -33,7 +33,7 @@ dev = ["pytest", "setuptools>=61.0"]
 pyvdisk = "pyvdisk.cli:main"
 
 [tool.setuptools]
-packages = ["pyvdisk", "pyvdisk.infrastructure", "pyvdisk.micro", "pyvdisk.micro.executors", "pyvdisk.vscript"]
+packages = ["pyvdisk", "pyvdisk.infrastructure", "pyvdisk.micro", "pyvdisk.micro.executors", "pyvdisk.micro.pe", "pyvdisk.vscript"]
 
 [tool.setuptools.package-data]
 pyvdisk = ["py.typed"]
