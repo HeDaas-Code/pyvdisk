@@ -480,9 +480,11 @@ class TaskRuntime:
                 finished_at_ns=_now_ns(),
             ))
 
-        running_step_ids = {run.step_id for run in interrupted_runs}
+        # Any step left in ``running`` is by definition unfinished work: its run
+        # may already be terminal (e.g. a crash between ``fail_step`` and the
+        # step update), so reset by step state rather than by run state alone.
         for step in list(work.steps):
-            if step.status == "running" and step.step_id in running_step_ids:
+            if step.status == "running":
                 work = self._with_step(
                     work, self._save_step_with(step, status="pending", run_id=None))
 

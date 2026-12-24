@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""阶段门禁：PyVDisk Agent Core（P0-P6）。
+"""阶段门禁：PyVDisk Agent Core（P0-P7）。
 
 每个阶段跑四项检查，全部记录：
 
@@ -58,9 +58,14 @@ PHASES = {
         "tests/test_agent_recovery.py",
         "tests/test_embed_example.py",
     ],
+    "P7": [
+        "tests/test_agent_backends.py",
+        "tests/test_agent_recovery.py",
+        "tests/test_agent_backend_injection.py",
+    ],
 }
 
-PHASE_ORDER = ["P0", "P1", "P2", "P3", "P4", "P5", "P6"]
+PHASE_ORDER = ["P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7"]
 
 _STATUS_COLUMN = 19  # label + 空格 + 点号占满的列宽
 
@@ -388,7 +393,7 @@ def run_once(phases, timeout, emit=True):
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="phase_gate.py",
-        description="PyVDisk Agent Core 阶段门禁（P0-P6）：目标测试 + 全量测试 + 零依赖导入 + compileall。",
+        description="PyVDisk Agent Core 阶段门禁（P0-P7）：目标测试 + 全量测试 + 零依赖导入 + compileall。",
         epilog="退出码：全部 PASS=0，任一 FAIL=1，全部 SKIP=2。",
     )
     parser.add_argument(

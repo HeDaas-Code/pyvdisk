@@ -80,7 +80,8 @@
     "tests/test_agent_backends.py",
     "tests/test_agent_cli.py",
     "tests/test_agent_recovery.py",
-    "tests/test_embed_example.py"
+    "tests/test_embed_example.py",
+    "tests/test_agent_backend_injection.py"
   ],
   "docs": [
     "docs/",

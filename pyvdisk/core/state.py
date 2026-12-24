@@ -55,31 +55,45 @@ class CoreState:
 
     PROTECTED_ROOTS = ("/.core", "/.memory", "/.tasks", "/.events", "/.system")
 
-    def __init__(self, disk):
-        if disk is None:
+    def __init__(self, disk=None, *, backend=None):
+        if disk is None and backend is None:
             raise CoreStateError("disk is required")
+        if disk is not None and backend is not None:
+            raise CoreStateError("pass either disk or backend, not both")
         self.disk = disk
+        self._injected_backend = backend
         self._checkpoints = None
         self._versions: Dict[str, int] = {}
         self._mounted = False
         self._owns_mount = False
         self._closed = False
-        store = getattr(disk, "checkpoints", None)
-        if store is not None:
-            self._checkpoints = store
+        if backend is not None:
+            for name in ("get", "set"):
+                if not callable(getattr(backend, name, None)):
+                    raise CoreStateError(
+                        "backend must expose {0}(...)".format(name))
+            self._checkpoints = backend
             self._mounted = True
+        else:
+            store = getattr(disk, "checkpoints", None)
+            if store is not None:
+                self._checkpoints = store
+                self._mounted = True
 
     # --- lifecycle -----------------------------------------------------------
 
     def mount(self) -> "CoreState":
         if self._checkpoints is None:
-            if not getattr(self.disk, "mounted", True):
+            if self._injected_backend is not None:
+                self._checkpoints = self._injected_backend
+            elif not getattr(self.disk, "mounted", True):
                 self.disk.mount()
                 self._owns_mount = True
-            store = getattr(self.disk, "checkpoints", None)
-            if store is None:
-                raise CoreStateError("data disk exposes no checkpoint store after mount")
-            self._checkpoints = store
+            if self._injected_backend is None:
+                store = getattr(self.disk, "checkpoints", None)
+                if store is None:
+                    raise CoreStateError("data disk exposes no checkpoint store after mount")
+                self._checkpoints = store
         self._mounted = True
         self._closed = False
         return self
@@ -95,8 +109,13 @@ class CoreState:
         self._versions.clear()
         if self._owns_mount:
             self._owns_mount = False
-            if getattr(self.disk, "mounted", False):
+            if self.disk is not None and getattr(self.disk, "mounted", False):
                 self.disk.close()
+
+    @classmethod
+    def from_backend(cls, backend) -> "CoreState":
+        """Build a CoreState over any get/set backend (no DataDisk required)."""
+        return cls(None, backend=backend)
 
     @property
     def mounted(self) -> bool:

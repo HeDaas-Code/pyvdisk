@@ -124,7 +124,7 @@ def create(cls, path: str, config: Optional[AgentCoreConfig] = None, **kw) -> "A
 
 @classmethod
 def open(cls, path: Optional[str] = None, config: Optional[AgentCoreConfig] = None,
-         *, disk: Any = None, transport: Any = None,
+         *, disk: Any = None, backend: Any = None, transport: Any = None,
          policy: Optional[PolicyEngine] = None, **kw) -> "AgentCore"
 ```
 
@@ -132,8 +132,9 @@ def open(cls, path: Optional[str] = None, config: Optional[AgentCoreConfig] = No
 |---|---|---|---|
 | `create(path, config)` | 新建镜像（`DataDisk.create(path, size_bytes)`）后以 `auto_create=False` 打开 | `path` 已存在 | `AgentCoreError("refusing to overwrite existing image: ...")` |
 | `open(path=, config=)` | 镜像不存在且 `auto_create=True` 时创建，再 `DataDisk(path).mount()` | 镜像不存在且 `auto_create=False` | `AgentCoreError("image does not exist: ...")` |
-| `open(disk=)` | 借用已 mount 的 `DataDisk`，不再 mount | 无 disk 也没 path | `AgentCoreError("open() needs path= or disk=")` |
-| `open(path=, disk=)` | 拒绝 | 同时给出 | `AgentCoreError("open() takes either path= or disk=, not both")` |
+| `open(disk=)` | 借用已 mount 的 `DataDisk`，不再 mount | 无 disk 也没 path | `AgentCoreError("open() needs path=, disk= or backend=")` |
+| `open(backend=)` | 借用任意 `get(key, default)`/`set(key, value)` 后端（`InMemoryBackend`、`ScopedBackend`、`CheckpointBackend`），不需要 DataDisk；Core 不关闭它 | 同时给多个存储源，或后端缺 `get`/`set` | `AgentCoreError` / `CoreStateError` |
+| `open(path=, disk=, backend=)` | 拒绝 | 给了多于一个存储源 | `AgentCoreError("open() takes one of path=/disk=/backend=, got: ...")` |
 | `open(**kw)` | `kw` 直接喂给 `AgentCoreConfig(**kw)` | 未知关键字 | `TypeError`（dataclass 构造） |
 
 `config=` 与 `**kw` 二选一：给了 `config` 时 `**kw` 被忽略（`(config or AgentCoreConfig(**kw)).validate()`）。

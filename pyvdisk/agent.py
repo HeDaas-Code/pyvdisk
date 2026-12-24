@@ -395,19 +395,21 @@ class AgentCore:
     context = None
 
     def __init__(self, disk, config: AgentCoreConfig, *, owns_disk: bool,
-                 state: CoreState) -> None:
+                 state: CoreState, backend: Any = None) -> None:
         self.disk = disk
         self.config = config
         self._owns_disk = owns_disk
         self.state = state
-
-        backend = disk.checkpoints
+        self._backend = backend if backend is not None else getattr(disk, "checkpoints", None)
+        if self._backend is None:
+            raise AgentCoreError("no storage backend available for this core")
+        store = self._backend
         self._transport: Any = None
         self._runtime = TaskRuntime(state)
-        self._registry = DeviceRegistry(backend)
-        self._events = EventBus(backend)
-        self._memory = MemoryStore(backend, policy=config.memory_policy)
-        self._capabilities = CapabilityRegistry(backend)
+        self._registry = DeviceRegistry(store)
+        self._events = EventBus(store)
+        self._memory = MemoryStore(store, policy=config.memory_policy)
+        self._capabilities = CapabilityRegistry(store)
         self._policy = PolicyEngine()
         self._resolver = CapabilityResolver(default_device=config.default_device)
         # The compiler takes plain mappings; the CoreState accessors return
@@ -457,14 +459,41 @@ class AgentCore:
 
     @classmethod
     def open(cls, path: Optional[str] = None, config: Optional[AgentCoreConfig] = None,
-             *, disk: Any = None, transport: Any = None,
+             *, disk: Any = None, backend: Any = None, transport: Any = None,
              policy: Optional[PolicyEngine] = None, **kw) -> "AgentCore":
-        """Open (or create) the agent core over one image or one existing disk."""
-        if path is None and disk is None:
-            raise AgentCoreError("open() needs path= or disk=")
-        if path is not None and disk is not None:
-            raise AgentCoreError("open() takes either path= or disk=, not both")
+        """Open (or create) the agent core over an image, a disk or a backend.
+
+        Exactly one storage source may be given: ``path=`` (Core creates/opens the
+        image), ``disk=`` (borrow a mounted DataDisk) or ``backend=`` (any object
+        with ``get(key, default)``/``set(key, value)``, e.g. ``InMemoryBackend``
+        or ``ScopedBackend``).  A borrowed ``backend=`` is never closed by the Core.
+        """
+        given = [name for name, value in (("path", path), ("disk", disk),
+                                          ("backend", backend)) if value is not None]
+        if not given:
+            raise AgentCoreError("open() needs path=, disk= or backend=")
+        if len(given) > 1:
+            raise AgentCoreError(
+                "open() takes one of path=/disk=/backend=, got: {0}".format(
+                    ", ".join(given)))
         config = (config or AgentCoreConfig(**kw)).validate()
+
+        if backend is not None:
+            state = CoreState(None, backend=backend)
+            try:
+                state.mount()
+                core = cls(None, config, owns_disk=False, state=state, backend=backend)
+                core._bootstrap_identity()
+                if policy is not None:
+                    core._policy = policy
+                core._transport = transport
+                return core
+            except Exception:
+                try:
+                    state.close()
+                except Exception:
+                    pass
+                raise
 
         owns_disk = disk is None
         if owns_disk:
@@ -479,7 +508,8 @@ class AgentCore:
         state = CoreState(disk)
         try:
             state.mount()
-            core = cls(disk, config, owns_disk=owns_disk, state=state)
+            core = cls(disk, config, owns_disk=owns_disk, state=state,
+                       backend=disk.checkpoints)
             core._bootstrap_identity()
             if policy is not None:
                 core._policy = policy
@@ -585,7 +615,7 @@ class AgentCore:
         try:
             self.state.close()
         finally:
-            if self._owns_disk:
+            if self._owns_disk and self.disk is not None:
                 try:
                     self.disk.close()
                 except Exception:

@@ -47,9 +47,9 @@ P6 双轮门禁   GATE CONVERGED
 
 | # | 事项 | 说明 |
 |---|---|---|
-| 1 | `agent_backends` 未接入 `AgentCore.open()` | 后端模块与测试已就绪，但 Facade 仍直接取 `disk.checkpoints`；需要设计 `backend=`/`components=` 注入契约 |
-| 2 | `recover()` 可能留下 `running` step | 当 step 为 `running` 而 run 已终态时不会回退；需补针对性用例后再定改法 |
-| 3 | `recover()` 对 `waiting/created/planned` 直接抛错 | 契约待定，是否应幂等返回 |
+| ~~1~~ | ~~`agent_backends` 未接入 `AgentCore.open()`~~ | P7 已闭合：`open(backend=...)` 注入契约 + `CoreState.from_backend` |
+| ~~2~~ | ~~`recover()` 可能留下 `running` step~~ | P7 已闭合：按 step 状态而非 run 状态回退，新增 9 个用例 |
+| 3 | `recover()` 对 `waiting/created/planned` 直接抛错 | 契约明确为仅接受 running/failed/recovering，未改 |
 | 4 | `save_identity(increment=True)` 首次写入不递增 | 既有行为，跨重开保持稳定，暂不改 |
 | 5 | 2 条 setuptools license 格式弃用警告 | 需在 2027-02-18 前把 `project.license` 改为 SPDX 字符串 |
 
