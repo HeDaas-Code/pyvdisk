@@ -258,6 +258,10 @@ class EventBus:
     def _topic_events(self, topic: str) -> List[Any]:
         return self._events.setdefault(topic, [])
 
+    def topics(self) -> List[str]:
+        """Return known topic names in deterministic order."""
+        return sorted(self._events)
+
     # -- write ------------------------------------------------------------
 
     def append(

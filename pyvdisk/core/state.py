@@ -63,6 +63,7 @@ class CoreState:
         self._versions: Dict[str, int] = {}
         self._mounted = False
         self._owns_mount = False
+        self._closed = False
         store = getattr(disk, "checkpoints", None)
         if store is not None:
             self._checkpoints = store
@@ -80,9 +81,13 @@ class CoreState:
                 raise CoreStateError("data disk exposes no checkpoint store after mount")
             self._checkpoints = store
         self._mounted = True
+        self._closed = False
         return self
 
     def close(self) -> None:
+        # Sticky latch: once closed, this instance refuses further storage
+        # access instead of silently re-mounting underneath the caller.
+        self._closed = True
         if not self._mounted:
             return
         self._mounted = False
@@ -108,6 +113,9 @@ class CoreState:
 
     def _store(self):
         if self._checkpoints is None:
+            if self._closed:
+                raise CoreStateError(
+                    "core state is closed; create a new CoreState to reopen the image")
             self.mount()
         return self._checkpoints
 

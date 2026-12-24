@@ -50,7 +50,14 @@ PHASES = {
     "P3": ["tests/test_device_agent.py", "tests/test_device_reconnect.py"],
     "P4": ["tests/test_memory_records.py", "tests/test_memory_context.py"],
     "P5": ["tests/test_e2e_cross_device.py"],
-    "P6": [],  # 全量
+    "P6": [
+        "tests/test_agent_public_api.py",
+        "tests/test_agent_embedding.py",
+        "tests/test_agent_backends.py",
+        "tests/test_agent_cli.py",
+        "tests/test_agent_recovery.py",
+        "tests/test_embed_example.py",
+    ],
 }
 
 PHASE_ORDER = ["P0", "P1", "P2", "P3", "P4", "P5", "P6"]
@@ -269,7 +276,7 @@ def check_target_tests(phase, timeout):
     files = PHASES[phase]
     name = "target tests"
     if not files:
-        return _skipped(name, "P6 无专属测试文件，全量套件即目标（以 full suite 为准）")
+        return _skipped(name, "%s 无专属测试文件，全量套件即目标（以 full suite 为准）" % phase)
     missing = [rel for rel in files if not (ROOT / rel).exists()]
     if missing:
         return _skipped(

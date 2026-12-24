@@ -71,6 +71,17 @@
     "pyproject.toml",
     "uv.lock"
   ],
+  "loom-facade": [
+    "pyvdisk/agent.py",
+    "pyvdisk/agent_backends.py",
+    "pyvdisk/agent_cli.py",
+    "tests/test_agent_public_api.py",
+    "tests/test_agent_embedding.py",
+    "tests/test_agent_backends.py",
+    "tests/test_agent_cli.py",
+    "tests/test_agent_recovery.py",
+    "tests/test_embed_example.py"
+  ],
   "docs": [
     "docs/",
     "examples/",
