@@ -6,7 +6,7 @@
 
 [![GitHub](https://img.shields.io/badge/GitHub-PyVDisk-181717?logo=github)](https://github.com/HeDaas-Code/pyvdisk)
 [![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/Tests-447%20passed-2ea44f)](#验证)
+[![Tests](https://img.shields.io/badge/Tests-passing-2ea44f)](#验证)
 [![No%20dependencies](https://img.shields.io/badge/dependencies-none-2ea44f)](#验证)
 
 PyVDisk 是一个包含 VScript 脚本运行时的单机 Agentic 数据与执行基础设施项目：DataDisk 负责统一数据与执行基础设施，VScript 负责安全工作流语言、CLI、REPL 与运行时。
@@ -79,7 +79,7 @@ graph TD
 | [`normify-pyvdisk/tree.json`](https://github.com/HeDaas-Code/pyvdisk/blob/normify/normify-pyvdisk/tree.json) | 编译产物：模块、每层布局、依赖边、内容指纹 |
 | [`normify-pyvdisk/modules/`](https://github.com/HeDaas-Code/pyvdisk/tree/normify/normify-pyvdisk/modules) | 272 个模块 Markdown，frontmatter 为机器可读契约（含源码路径与行号证据） |
 
-图谱由 Normify 从仓库源码生成，每个叶子模块都带**仓库内真实文件路径 + 行号区间**的 `source` 证据与 SHA-256 指纹，冻结于 commit `6d203c0`；`normify_validate` 结果为 0 error。
+图谱由 Normify 从仓库源码生成，每个叶子模块都带**仓库内真实文件路径 + 行号区间**的 `source` 证据与 SHA-256 指纹。当前归档图谱冻结于 **2026-09-20 的 commit `6d203c0`**，后续 Agent Core 与 P7 代码尚未反映在这份归档中；`normify_validate` 结果为 0 error。
 
 ## 项目定位
 
@@ -157,7 +157,7 @@ pyvdisk vscript run-disk tools.vdisk:/.vscript/scripts/job.vds
 - Execution Plane：ExecutionService、DurableQueue、worker、lease、heartbeat、retry、idempotency、dead-letter、RunState、Audit。
 - WAL 检查点：日志结算后整段截断（`wal.ckpt.json` 记录明细），重挂载只重放检查点之后的尾巴；DataDisk 与 VScript 共用同一份 WAL 实现，`vscript run --wal` 是它的真实恢复入口。
 - 单 DataDisk ACID：统一 txid、intent、prepare、apply、commit、abort；FS/Vector/Log 副作用走**写前补偿日志**，未提交事务在 mount 时被幂等补偿，不再出现"元数据回滚、副作用残留"的部分提交。
-- VScript 事务撤销：每次可撤销的 `fs.*` 变更都在生效前记账（`write/remove/mkdir/rename/symlink/meta/truncate/restore_tree`），进程内回滚与崩溃恢复共用同一份 undo 解释器；旧内容 ≥64 KiB 落到挂载内 `/.system/tx`，不再整份留在内存。
+- VScript 事务撤销：`fs.*`、`vector.*` 和 `log.*` 变更都在生效前记账，进程内回滚与崩溃恢复共用同一份 undo 解释器；旧内容或集合/流快照落到对应挂载内的 `/.system/tx`，不再整份留在 Python 内存。
 - 内部 exactly-once：operation_id、结果持久化、任务去重、Log event_id 去重。
 - 安全：ScopedDataDisk、路径/collection/stream scope、Host allowlist、atomic write。
 - 可靠性：generation、checksum、fsync、mirror degraded fallback、remount recovery。
@@ -191,12 +191,7 @@ pyvdisk info image.vdisk
 ```
 
 CI 在 `3.9 / 3.10 / 3.11 / 3.12` 四个版本上跑同一套用例，并额外跑一个不装任何第三方包的
-`no-dependencies` job。两个口径的实测结果（均为 CI 输出，非本地推算）：
+`no-dependencies` job。
 
-| 环境 | 结果 |
-|---|---|
-| `.[dev,vector]`（装了 hnswlib） | **447 passed** |
-| `.[dev]`（不装 hnswlib） | **443 passed, 4 skipped** |
-
-跳过的是"两种索引后端结果一致"这类对照用例 —— 它们需要 hnswlib 与内置 flat 索引同时在场，
-没装加速器时无法对照。核心路径在两种环境下都完整执行。
+当前工作树的本地基线是 **1032 passed, 9 skipped, 3 warnings, 35 subtests passed**。
+跳过项来自未安装的可选 `hnswlib`、`wasmtime` 和浏览器。CI 仍会在 Python 3.9–3.12、Windows 和带向量加速器的环境中重复执行这套测试。

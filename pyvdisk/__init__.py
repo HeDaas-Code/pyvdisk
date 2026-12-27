@@ -77,7 +77,10 @@ from . import compat
 from .vector_index import FlatIndex, FlatIndexError
 from .sandbox import AgentSandbox, SandboxError, ToolResult
 
-__version__ = "0.4.0"
+# Keep the import-time version aligned with ``pyproject.toml``.  The packaging
+# test guards this duplicate because quickstart and downstream diagnostics read
+# this value without consulting installed metadata.
+__version__ = "0.9.0"
 
 __all__ = [
     "VirtualDisk",

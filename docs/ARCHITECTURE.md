@@ -54,6 +54,8 @@ ExecutionService 支持 inline 和可选 worker。任务经过 queue claim、lea
 9. Log 校验 segment 并恢复 sequence/cursor；
 10. RunState 和 Queue 恢复可观察状态，不伪造 Python 执行栈。
 
+VScript 的 `fs.*`、`vector.*` 和 `log.*` 事务变更都在生效前记账。FS 变更按文件或目录记录，Vector 集合和 Log 流按挂载内目录保存快照。三者在进程内 rollback 与进程崩溃后的 `recover_wal()` 中共用同一个 undo 解释器。
+
 ## 9. 可观测与运维
 
 `pyvdisk status DATA.vdisk` 是只读状态检查；AuditRecord、RunState、Log sequence、queue attempt 和 checkpoint 用于定位任务。

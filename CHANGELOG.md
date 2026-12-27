@@ -3,6 +3,30 @@
 记录用户可见的变更。版本号与 `pyproject.toml` 的 `version` 一致；更早的历史见 git 提交。
 本文件从 issue #1（核心缺口复盘）的修复开始维护，条目按该清单的编号标注。
 
+## [Unreleased]
+
+### 进行中 — Agent Core P8 网络 adapter 第一切片
+- 新增可选标准库 TCP client/server、长度帧 session、hello/auth 握手、heartbeat 和最大帧拒绝。
+- 新增内存设备凭据的生成、验证、轮换与撤销，以及 `CoreRouter` 的显式 capability handler、设备绑定和幂等响应缓存。
+- P8 仍未完成，CLI `serve`、event ack/cursor、断线重连和双独立进程门禁继续保持未实现状态。
+
+### 完成 — Agent Core P7 后端注入与恢复边界
+- `AgentCore.open(backend=...)` 支持内存、Checkpoint 和 scoped key-value backend，不要求 DataDisk。
+- `CoreState.from_backend()` 保持版本化状态与关闭语义，注入的 backend 由调用方拥有。
+- `TaskRuntime.recover()` 会清理运行记录已终态但 step 仍为 `running` 的孤儿状态。
+- 新增 backend injection 与恢复回归测试，并将 P7 纳入 `tools/phase_gate.py`。
+
+### 修复 — 发布信息同步
+- `pyvdisk.__version__` 与 `pyproject.toml` 的 `0.9.0` 对齐。
+- README 的测试说明改为当前工作树基线，不再保留 0.4.x 时期的测试数字。
+
+### 完成 — VScript 跨挂载事务撤销
+- Vector 集合和 Log 流的创建、删除、更新、追加、ack、compact 与 retention 现在在事务中写入目录快照。
+- 进程内 rollback 与 WAL 崩溃恢复都使用同一 `restore_tree` undo 解释器，恢复入口同时支持 FS、Vector 和 Log 挂载。
+- 快照恢复会先清理变更后目标树，避免新生成的日志 segment 或临时文件在回滚后残留。
+- `DataDisk.close()` 保持释放镜像的行为，并通过 `last_checkpoint_error` 暴露关闭期间被保留的 checkpoint 失败。
+- 新增 `tools/benchmark_infrastructure.py` 和 `docs/PERFORMANCE.md`，固定 Checkpoint、Queue、Vector、Log 的可重复本地基线。
+
 ## [0.9.0] - 2026-12-23
 
 ### 新增 — WebView 执行器（P6）
@@ -102,7 +126,7 @@
 - **B3** 无指标/健康检查模块。
 - **B6** 无独立 worker 守护进程、优雅 drain 与运行中中断点。
 - **C7** 多处全量重建/整文件重写（向量 HNSW、Log segment、`CheckpointStore.set`、RunState 幂等 key 扫描）。
-- 边界：VScript 的 `vector.*` / `log.*` 变更不入 undo 记账；嵌套 `transaction` 的子事务在日志中归属自己的 txid。
+- 当时边界：VScript 的 `vector.*` / `log.*` 变更不入 undo 记账；该边界已在后续未发布迭代中补齐。嵌套 `transaction` 的子事务在日志中归属自己的 txid。
 
 ## [0.3.0]
 

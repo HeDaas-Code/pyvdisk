@@ -31,6 +31,16 @@ MAX_NAME_BYTES = 27
 KINDS = frozenset({"write", "remove", "mkdir", "rename", "meta", "truncate", "restore_tree", "symlink"})
 
 
+def undo_store(target):
+    """Return the filesystem surface used by undo entries for a mount target.
+
+    FS mounts are already VFS objects. VectorDisk and LogDisk expose their VFS
+    as ``.vfs``. Keeping this conversion here lets one undo interpreter restore
+    all three mount kinds without teaching it their higher-level APIs.
+    """
+    return getattr(target, "vfs", target)
+
+
 def normalize(entry):
     """Accept entries written before this vocabulary existed (``kind``/``old``).
 
@@ -150,6 +160,18 @@ def copy_tree(store, source, dest, mode=None):
 
 def restore_tree(store, spill, target):
     """Put a spilled tree back where it was, then drop the copy."""
+    # The mutation may have created files that were absent from the snapshot.
+    # Removing the current target first prevents those files from surviving as
+    # orphaned segments or temporary artifacts after a rollback.
+    try:
+        info = store.lstat(target)
+    except Exception:
+        info = None
+    if info is not None:
+        if info.is_dir and not info.is_symlink:
+            store.rmtree(target)
+        else:
+            store.remove(target)
     copy_tree(store, spill, target)
     store.rmtree(spill)
 

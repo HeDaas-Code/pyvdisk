@@ -1,12 +1,14 @@
 # P6 交付状态与验证记录
 
+本文保留 P6 交付时的历史验收快照。P7 后续状态与当前测试基线见 `docs/P7_STATUS.md`。
+
 ## 1. 结论
 
 P6 第一刀已通过动态验收：公共 Facade、嵌入集成、后端、CLI、恢复测试与示例全部实跑通过。
 
 ```text
 P6 新增测试   82 passed
-全量回归      1006 passed, 9 skipped, 2 warnings, 35 subtests passed
+P6 交付时全量回归  1006 passed, 9 skipped, 2 warnings, 35 subtests passed
 compileall    PASS
 P6 双轮门禁   GATE CONVERGED
 所有权检查    OK（loom-facade 已登记 9 个新文件）

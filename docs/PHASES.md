@@ -11,6 +11,7 @@
 | P4 | 宿主进程执行器 + Host Provider Bridge + 依赖闭包 | gate_passed | `.gate/P4.json`（连续两次 PASS） |
 | P5 | PE/EXE 子集预研（解析器，需人工 go/no-go） | gate_passed | `.gate/P5.json`（连续两次 PASS） |
 | P6 | WebView 执行器（网页为核心的程序） | gate_passed | `.gate/P6.json`（连续两次 PASS） |
+| P7 | Agent Core 后端注入与恢复边界 | gate_passed | `tools/phase_gate.py --phase P7 --twice`（目标测试 + 全量测试） |
 
 状态取值：`planned` → `in_progress` → `gate_failed` → `in_progress` → `gate_passed` → `tagged`。
 

@@ -62,6 +62,9 @@ Core DataDisk（.vdisk：checkpoint / WAL / 引用同一批对象）
 | `pyvdisk.device.local` | 进程内身体与能力处理函数 | `LocalDeviceAgent`、`CapabilitySpec`（含 handler）、`LocalResponse` |
 | `pyvdisk.device.remote` | 远程身体、离线队列、重连补传 | `RemoteDeviceAgent`、`OfflineQueue`、`PendingItem`、`RemoteDeviceError` |
 | `pyvdisk.device.transport` | 回环管道与帧编解码 | `LoopbackTransport`、`FramedJSONCodec`、`TransportError` |
+| `pyvdisk.adapters.auth` | 可选设备凭据 | `Credential`、`CredentialStore`、`CredentialError` |
+| `pyvdisk.adapters.tcp` | 可选标准库 TCP adapter | `TCPServer`、`CoreTCPServer`、`TCPClientTransport`、`SocketSession` |
+| `pyvdisk.core.router` | 可选请求路由边界 | `CoreRouter`、`RouterError` |
 | `pyvdisk.memory.store` | 记忆写入、策略、取代、召回 | `MemoryStore`、`MemoryError`、`ProposalResult` |
 | `pyvdisk.memory.conflict` | 冲突检测与裁决 | `Conflict`、`detect`、`resolve`、`ACCEPT`/`REJECT`/`COEXIST` |
 | `pyvdisk.memory.context` | 上下文编译 | `ContextCompiler`、`CompiledContext`、`ContextError` |

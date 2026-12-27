@@ -74,8 +74,21 @@ class PackagingTests(unittest.TestCase):
         self.assertTrue(any(n.endswith("/pyvdisk/infrastructure/disk.py") for n in names), names[:20])
         self.assertTrue(any(n.endswith("/pyvdisk/vscript/runtime.py") for n in names), names[:20])
 
+    def test_sdist_includes_optional_agent_adapters(self):
+        names = self._sdist_names()
+        self.assertTrue(any(n.endswith("/pyvdisk/adapters/auth.py") for n in names), names[:20])
+        self.assertTrue(any(n.endswith("/pyvdisk/adapters/tcp/server.py") for n in names), names[:20])
+
     def test_py_typed_marker_ships(self):
         self.assertTrue((Path(__file__).resolve().parents[1] / "pyvdisk" / "py.typed").exists())
+
+    def test_runtime_version_matches_declared_version(self):
+        """The import-time version must match the package metadata source."""
+        import pyvdisk
+
+        match = re.search(r'^version\s*=\s*"([^"]+)"', _pyproject_text(), re.M)
+        self.assertIsNotNone(match, "pyproject.toml 缺少 project.version")
+        self.assertEqual(pyvdisk.__version__, match.group(1))
 
     def test_sdist_carries_the_license_and_the_changelog(self):
         """E asked for both files; a distribution that omits them is not compliant."""

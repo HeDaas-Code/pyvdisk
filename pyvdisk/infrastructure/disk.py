@@ -439,7 +439,7 @@ class DataDisk:
                 DeprecationWarning, stacklevel=2,
             )
         self.path=os.fspath(path); self.block_size=block_size; self.vfs=VFS(self.path,block_size); self._lock=threading.RLock(); self._mounted=False; self._metadata={}
-        self._recovery_participants={}; self._recovery_report=None
+        self._recovery_participants={}; self._recovery_report=None; self._checkpoint_error=None
         self._checkpointing=False; self._wal_checkpoint=None
     @classmethod
     def create(cls,path,size_bytes,block_size=4096,label=""):
@@ -562,6 +562,15 @@ class DataDisk:
     def recovery_report(self):
         """Result of the last mount-time recovery (None before the first mount)."""
         return self._recovery_report
+    @property
+    def last_checkpoint_error(self):
+        """The last checkpoint error swallowed during close, if any.
+
+        ``close()`` keeps its release-on-failure behavior so it does not mask an
+        exception from a context manager body. A non-None value means the WAL was
+        left intact and should be retried after the underlying failure is fixed.
+        """
+        return self._checkpoint_error
     def checkpoint_wal(self):
         """Settle every recorded transaction and truncate the log.
 
@@ -596,8 +605,13 @@ class DataDisk:
         if not self._mounted or self._checkpointing: return None
         if getattr(self.vfs,"_tx_stack",None): return None
         if not force and self.wal.size()<self.WAL_CHECKPOINT_BYTES: return None
+        self._checkpoint_error=None
         try: return self.checkpoint_wal()
-        except Exception: return None
+        except Exception as exc:
+            # close() must still release the image, but callers need a durable
+            # signal that WAL settlement failed and the log remains for retry.
+            self._checkpoint_error=exc
+            return None
     def wal_stats(self):
         """Current log occupancy plus the last truncation boundary, if any."""
         wal=getattr(self,"wal",None)

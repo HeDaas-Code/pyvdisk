@@ -18,6 +18,7 @@ ExecutionService 支持 inline 与可选 worker。DurableQueue 支持 lease、he
 - **第三方 participant**：`enlist` 的 intent 随事务持久化（含载荷）。要在恢复期被补偿，participant 需用 `DataDisk.register_recovery_participant(name, factory)` 注册重建方式，恢复时对其调用 `abort(txid, intents)`；未注册的 participant 只被记录、不被调用，且不会影响恢复本身。
 - **进程内 abort 同样通知 participant**：`abort()`（含 `with` 块里抛异常触发的隐式 abort）先持久化 intent，再按 enlist 的**逆序**调用 `abort(txid, intents)`，单个 participant 抛错不影响其余——不等同于"只等下次 mount 恢复"。因此 `abort` 可能被重复调用（崩溃后恢复会再来一次），participant 必须按幂等实现。
 - **可观测**：`DataDisk.recovery_report()` 返回本次 mount 的 `compensated / committed / aborted / participants` 明细。
+- **关闭诊断**：`DataDisk.close()` 仍会先释放镜像，不会用 checkpoint 异常覆盖调用方原始异常。若关闭时补偿失败，`last_checkpoint_error` 保存该异常，WAL 保持完整，修复原因后可重新挂载并重试。
 - **边界**：补偿只覆盖容器内状态；participant 在容器外的副作用（外部 API、支付、邮件）必须由其自身 `abort` 负责。
 
 ### 审计轨迹（audit）
@@ -39,7 +40,7 @@ ExecutionService 支持 inline 与可选 worker。DurableQueue 支持 lease、he
 - **覆盖范围**：`fs.write / append / copy / mkdir / makedirs / remove（文件、目录、符号链接、递归目录树）/ move / link / symlink / truncate / chmod / chown / utime`。`move` 覆盖了已存在的目标（先记目标旧内容，再记反向 rename）；`truncate` 记旧全文，因为截断丢掉的内容无法用"截回去"找回。
 - **旧日志可读**：上一版写下的 `kind=write|append` + `old` 记录会被 `normalize()` 翻译成 `write` 条目，恢复不需要日志迁移。
 - **大 body 不留在内存**：旧内容 ≥ `SPILL_THRESHOLD`（64 KiB）时写入挂载内的 `/.system/tx/<token>-<序号>`（`/.system` 对脚本不可达，受能力保护），条目只记路径；阈值以下仍内联，避免常见小文件额外 I/O。`commit` 与 `rollback` 都会回收 spill；spill 槽位名按事务随机短 token 生成，符合单目录项 27 字节上限。整段 spill 区在日志结算后一并清理。
-- **边界**：`vector.*` 与 `log.*` 的变更仍然不入 undo 记账（回滚不会撤销 `upsert`/`drop_collection`/`emit`/`compact` 等），这是当前明确的未覆盖面。
+- **覆盖范围**：`vector.*` 与 `log.*` 的变更现在也进入 undo 记账。集合或流目录会在变更前保存到同一挂载的 `/.system/tx` 快照，回滚和崩溃恢复都通过同一 `restore_tree` 解释器恢复。恢复前会清理当前目标树，因此事务中新生成的 segment 或临时文件不会残留。该路径优先保证正确性，单次大集合或大流变更会产生对应的快照 I/O。
 
 ### 本地触发器（triggers / cron）
 - **水位线是序号，不是事件 id**：`LogEvent.event_id` 是随机 uuid4，拿它做"我处理到哪了"的比较会大约丢掉一半该投递的事件；投递位置取日志单调分配的 `sequence`，没有 sequence 的源才退回 id（此时只有完全相同才视为已投递）。

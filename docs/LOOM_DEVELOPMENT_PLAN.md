@@ -6,8 +6,8 @@
 
 ## 0. 基线
 
-- 当前基线：提交 `e63ec20`，标签 `agent-core-p5`。
-- P0–P5 基线测试：`924 passed, 9 skipped, 35 subtests passed`。
+- 已提交基线：提交 `efb8d2b`，标签 `agent-core-p7`。
+- 当前测试基线：`1032 passed, 9 skipped, 3 warnings, 35 subtests passed`。
 - 当前现有包名仍是 `pyvdisk`，Agent Core 子模块在 `pyvdisk.core`、`pyvdisk.protocol`、`pyvdisk.runtime`、`pyvdisk.device`、`pyvdisk.memory`。
 - Loom 作为产品/项目名提案；本清单不会假定 PyPI 名称、Python import 路径或商标已确认。命名与包迁移要单独审议，兼容旧 `pyvdisk.*` API。
 - 现阶段 P5 验收通过的是测试夹具跨设备闭环，不等同于真实 socket 或两台设备网络验收。
@@ -59,13 +59,13 @@ P7 可以先实现 backend adapter，但不得先于 P6 冻结公共对象所有
 
 ### 3.1 目标 Facade
 
-建议稳定入口：
+当前稳定入口：
 
 ```python
 from pyvdisk.agent import AgentCore, AgentCoreConfig
 
 with AgentCore.open(
-    data_disk="agent.vdisk",
+    path="agent.vdisk",
     config=AgentCoreConfig(agent_id="agent.echo", display_name="Echo"),
 ) as core:
     device = core.devices.register(...)
@@ -73,7 +73,7 @@ with AgentCore.open(
     context = core.context.compile(device_id=device.device_id, task_id=task.task_id)
 ```
 
-这只是拟定接口，当前尚未实现。P6 必须先由公共 API 契约、实现和测试共同冻结；不得把上面示例提前写成“当前可运行”。
+上面的接口已经由 P6 的公共 API 契约、实现和测试冻结。`disk=` 和 `backend=` 注入形式由 P7 补充，网络 adapter 仍属于后续 P8。
 
 ### 3.2 最小公共对象
 

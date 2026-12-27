@@ -6,6 +6,7 @@ import sys
 from . import Compiler, Runtime, MountRegistry
 from .policy import Policy
 from .runtime import recover_wal
+from .undo import undo_store
 from .wal import WriteAheadLog
 from .errors import VScriptError, CapabilityError, ResourceLimitError, LexError, ParseError, CompileError
 
@@ -72,11 +73,11 @@ def _mounts(values,registry):
     return bindings,allowed
 
 def _recovery_mounts(bindings):
-    """Map a pre-bound mount name to the capability its operations were recorded against."""
+    """Map mount names to the VFS surface consumed by the undo interpreter."""
     out={}
     for name,handle in (bindings or {}).items():
         cap=getattr(handle,"cap",None)
-        if cap is not None and cap.kind=="fs": out[name]=cap.target
+        if cap is not None: out[name]=undo_store(cap.target)
     return out
 
 def command(args):

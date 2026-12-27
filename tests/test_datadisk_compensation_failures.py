@@ -121,3 +121,31 @@ def test_participant_abort_failure_is_reported_and_blocks_truncation(tmp_path):
         assert info["remaining_bytes"] == 0
     finally:
         reopened.close()
+
+
+def test_close_records_checkpoint_failure_without_losing_the_wal(tmp_path, monkeypatch):
+    path = tmp_path / "close-failure.vdisk"
+    disk = _new(path)
+    tx = disk.transaction()
+    tx.__enter__()
+    disk.fs.write_file("/unfinished.txt", b"data")
+    # Simulate a process that lost the transaction owner before shutdown. The
+    # WAL remains pending, while close() is allowed to attempt settlement.
+    disk.vfs._tx_stack.pop()
+    tx._pushed = False
+    original = infra_disk._apply_undo
+    monkeypatch.setattr(infra_disk, "_apply_undo", _boom)
+
+    # close() deliberately releases the image even when settlement fails. The
+    # diagnostic property makes that failure visible to the owner.
+    disk.close()
+
+    assert disk.mounted is False
+    assert isinstance(disk.last_checkpoint_error, DataDiskError)
+
+    monkeypatch.setattr(infra_disk, "_apply_undo", original)
+    reopened = DataDisk(path).mount()
+    try:
+        assert reopened.fs.exists("/unfinished.txt") is False
+    finally:
+        reopened.close()

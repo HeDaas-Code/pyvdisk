@@ -3,7 +3,7 @@
 > 适用代码：`pyvdisk/agent.py`（稳定入口 `pyvdisk.agent`）。
 > 本文所有签名与 `pyvdisk/agent.py` 逐字一致；行为描述以该文件、`pyvdisk/core/records.py`
 > 及 `tests/test_agent_public_api.py`、`tests/test_agent_embedding.py` 为准。
-> 「示例未实际执行」：本文写作环境的命令执行不可用，示例均按源码静态核对，未跑通。
+> 本文的 API 断言以源码和对应测试为准；示例使用当前稳定入口。
 
 ## 1. 定位：库，不是 daemon
 
@@ -25,7 +25,7 @@ Loom（代码入口 `pyvdisk.agent`）是一个**可被宿主 Python 应用安�
 | 借用调用者 disk 不被关闭 | 已实现 | `tests/test_agent_embedding.py:183-195` |
 | `tasks.run(transport=...)` 本地派发 | 已实现（进程内 transport） | `agent.py:228-247`、`tests/test_agent_embedding.py:111-124` |
 | `core.capabilities`（`CapabilityRegistry`）与 `core.policy`（`PolicyEngine`） | 已实现，但**不在** `__all__` | `agent.py:488-494` |
-| `open(data_disk=...)` 关键字 | 尚未实现（`open` 只接受 `path=` / `disk=`） | 规划文档 `LOOM_DEVELOPMENT_PLAN.md:67-76` 的目标写法 |
+| `open(data_disk=...)` 关键字 | 历史规划写法，当前不支持 | 当前入口使用 `path=`、`disk=` 或 `backend=` |
 | Core Host / TCP / HTTP / WebSocket adapter | 尚未实现 | `LOOM_DEVELOPMENT_PLAN.md:156-188` |
 | 内置 LLM 推理 / 模型 provider | 尚未实现 | 本文第 8 节 |
 | 分布式调度、多 Agent 编排 | 尚未实现 | 本文第 8 节 |
@@ -589,8 +589,7 @@ from pyvdisk.agent import AgentCore, AgentCoreConfig
 
 - 包名与 import 路径的迁移（`pyvdisk` → 新发行名）是单独议题：至少提供一个明确的 deprecation window，
   不得无提示删除 `pyvdisk.*`（`LOOM_DEVELOPMENT_PLAN.md:217-231`）。
-- 规划文档里 `AgentCore.open(data_disk="agent.vdisk", ...)` 的写法是 **P6 目标 API，尚未实现**；
-  当前实现只接受 `path=` / `disk=`。本文以 `pyvdisk/agent.py` 为准。
+- 早期规划文档里的 `AgentCore.open(data_disk="agent.vdisk", ...)` 是历史写法；当前实现使用 `path=`、`disk=` 或 `backend=`，三者只能选一个。本文以 `pyvdisk/agent.py` 为准。
 
 ---
 

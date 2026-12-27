@@ -2,7 +2,7 @@
 from __future__ import annotations
 import io, operator, time, uuid
 from .undo import (apply_undo, discard_body, discard_spill_area, normalize,
-                   snapshot_tree, spill_conflict, store_body)
+                   snapshot_tree, spill_conflict, store_body, undo_store)
 from .wal import WriteAheadLog
 from pathlib import Path
 from .parser import parse
@@ -41,15 +41,16 @@ class TransactionContext:
         """
         if self.rolling_back: return
         entry={"undo":undo,"path":path,**fields}
+        store = undo_store(capability.target)
         if undo=="write":
-            entry.update(store_body(capability.target,self.spill_token,self._spill_slot(),body))
+            entry.update(store_body(store,self.spill_token,self._spill_slot(),body))
         elif undo=="restore_tree":
             if spill_conflict(path):
                 raise RuntimeError(f"无法在事务内递归删除 {path}：撤销快照必须与数据在同一文件系统内，且不能在删除范围内")
-            entry["spill"]=snapshot_tree(capability.target,path,self.spill_token,self._spill_slot())
+            entry["spill"]=snapshot_tree(store,path,self.spill_token,self._spill_slot())
         self.operations.append(entry)
         if self.runtime.wal is not None: self.runtime.wal.append(self.txid,dict(entry,mount=capability.name))
-        self.undos.append((capability.target,entry))
+        self.undos.append((store,entry))
     def _discard_spills(self):
         for store,entry in self.undos: discard_body(store,entry)
     def commit(self, parent=None):
@@ -90,8 +91,10 @@ def recover_wal(wal, mounts=None):
     committed,pending=wal.recover()
     report={"committed":[txid for txid,_ in committed],"pending":[],"deferred":[],"rolled_back":0,"unresolved":[]}
     def undo(entry):
-        target=mounts.get(entry.get("mount"))
-        if target is None: report["unresolved"].append(entry); return False
+        target=undo_store(mounts.get(entry.get("mount"))) if mounts.get(entry.get("mount")) is not None else None
+        if target is None:
+            report["unresolved"].append(entry)
+            return False
         if not apply_undo(target,normalize(entry)): report["unresolved"].append(entry); return False
         report["rolled_back"]+=1
         return True
@@ -106,7 +109,7 @@ def recover_wal(wal, mounts=None):
         wal.truncate()
         # Any spill left now belongs to a transaction that is settled: committed ones
         # never needed it, and unfinished ones were just undone.
-        for target in mounts.values(): discard_spill_area(target)
+        for target in mounts.values(): discard_spill_area(undo_store(target))
     return report
 
 from dataclasses import dataclass

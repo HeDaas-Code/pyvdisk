@@ -5,6 +5,7 @@ from typing import Any,Dict
 from .errors import CapabilityError,RuntimeError
 from .policy import Capability
 from .host import create_host_module
+from .undo import undo_store
 
 class NativeFunction:
     def __init__(self,name,fn):self.name=name;self.fn=fn
@@ -129,6 +130,18 @@ def create_stdlib(runtime):
         info=c.target.stat(target,follow=follow)
         runtime.journal(c,"meta",path=target,atime=info.atime,mtime=info.mtime,follow=follow)
         c.target.utime(target,int(atime),int(mtime),follow)
+    def _journal_namespace(c,name):
+        """Snapshot one vector collection or log stream before mutation."""
+        target = c.target
+        resolver = getattr(target, "_dir", None)
+        if not callable(resolver):
+            raise RuntimeError(f"挂载 {c.name} 不支持事务撤销")
+        path = resolver(name)
+        store = undo_store(target)
+        if store.exists(path):
+            runtime.journal(c,"restore_tree",path=path)
+        else:
+            runtime.journal(c,"remove",path=path,recursive=True)
     def _stat_dict(s):
         return {"ino":s.ino,"type":s.type,"mode":s.mode,"nlink":s.nlink,"size":s.size,"uid":s.uid,"gid":s.gid,"atime":s.atime,"mtime":s.mtime,"ctime":s.ctime,"is_file":s.is_file,"is_dir":s.is_dir,"is_symlink":s.is_symlink}
     def fs_walk(h,p="/"):
@@ -151,33 +164,67 @@ def create_stdlib(runtime):
       "stat":lambda h,p:_stat_dict(_cap(h,"fs","read").target.stat(_vpath(h.cap,p))),"df":lambda h:_cap(h,"fs","read").target.df(),"du":lambda h,p="/":_cap(h,"fs","read").target.du(_vpath(h.cap,p)),"fsck":lambda h,repair=False:_cap(h,"fs","admin" if repair else "read").target.fsck(repair),
       "readlink":lambda h,p:_cap(h,"fs","read").target.readlink(_vpath(h.cap,p)),
     }
+    def vector_create_collection(h,n,d,metric="cosine",max_elements=10000):
+        c=_cap(h,"vector","schema"); _journal_namespace(c,n)
+        return c.target.create_collection(n,d,metric,max_elements)
+    def vector_drop_collection(h,n):
+        c=_cap(h,"vector","schema"); _journal_namespace(c,n)
+        return c.target.drop_collection(n)
+    def vector_upsert(h,cname,i,v,metadata=None):
+        c=_cap(h,"vector","mutate"); _journal_namespace(c,cname)
+        return c.target.upsert(cname,str(i),v,metadata or {})
+    def vector_upsert_many(h,cname,items):
+        c=_cap(h,"vector","mutate"); _journal_namespace(c,cname)
+        return c.target.upsert_many(cname,items)
+    def vector_delete(h,cname,i):
+        c=_cap(h,"vector","mutate"); _journal_namespace(c,cname)
+        return c.target.delete(cname,str(i))
     vec={
       "collections":lambda h:_cap(h,"vector","read").target.list_collections(),
-      "create_collection":lambda h,n,d,metric="cosine",max_elements=10000:_cap(h,"vector","schema").target.create_collection(n,d,metric,max_elements),
-      "drop_collection":lambda h,n:_cap(h,"vector","schema").target.drop_collection(n),
-      "upsert":lambda h,c,i,v,metadata=None:_cap(h,"vector","mutate").target.upsert(c,str(i),v,metadata or {}),
-      "upsert_many":lambda h,c,items:_cap(h,"vector","mutate").target.upsert_many(c,items),
+      "create_collection":vector_create_collection,
+      "drop_collection":vector_drop_collection,
+      "upsert":vector_upsert,
+      "upsert_many":vector_upsert_many,
       "get":lambda h,c,i:_cap(h,"vector","read").target.get(c,str(i)),
-      "delete":lambda h,c,i:_cap(h,"vector","mutate").target.delete(c,str(i)),
+      "delete":vector_delete,
       "count":lambda h,c:_cap(h,"vector","read").target.count(c),
       "search":lambda h,c,q,k=10,where=None:_cap(h,"vector","query").target.search(c,q,k,where),
     }
+    def _log_mutation(h,s,permission,method,*args,**kwargs):
+        c=_cap(h,"log",permission); _journal_namespace(c,s)
+        return getattr(c.target,method)(s,*args,**kwargs)
+    def log_create_stream(h,n,segment_events=1000,retention_seconds=None,max_events=None):
+        c=_cap(h,"log","schema"); _journal_namespace(c,n)
+        return c.target.create_stream(n,segment_events,retention_seconds,max_events)
+    def log_drop_stream(h,n):
+        c=_cap(h,"log","schema"); _journal_namespace(c,n)
+        return c.target.drop_stream(n)
     def log_emit(h,s,level,logger,message,fields=None,tags=None,timestamp_ns=None):
-        c=_cap(h,"log","append"); kw={"level":level,"logger":logger,"message":message,"fields":fields or {},"tags":tags or {}}
+        c=_cap(h,"log","append"); _journal_namespace(c,s)
+        kw={"level":level,"logger":logger,"message":message,"fields":fields or {},"tags":tags or {}}
         if timestamp_ns is not None: kw["timestamp_ns"]=int(timestamp_ns)
         return c.target.append(s,**kw).to_dict()
+    def log_emit_many(h,s,events):
+        c=_cap(h,"log","append"); _journal_namespace(c,s)
+        return [e.to_dict() for e in c.target.append_many(s,events)]
+    def log_ack(h,s,consumer="default",sequence=None):
+        return _log_mutation(h,s,"append","ack",consumer,sequence)
+    def log_compact(h,s):
+        return _log_mutation(h,s,"compact","compact")
+    def log_retention(h,s):
+        return _log_mutation(h,s,"retention","enforce_retention")
     logs={
       "streams":lambda h:_cap(h,"log","query").target.list_streams(),
-      "create_stream":lambda h,n,segment_events=1000,retention_seconds=None,max_events=None:_cap(h,"log","schema").target.create_stream(n,segment_events,retention_seconds,max_events),
-      "drop_stream":lambda h,n:_cap(h,"log","schema").target.drop_stream(n),
+      "create_stream":log_create_stream,
+      "drop_stream":log_drop_stream,
       "emit":log_emit,
-      "emit_many":lambda h,s,events:[e.to_dict() for e in _cap(h,"log","append").target.append_many(s,events)],
+      "emit_many":log_emit_many,
       "count":lambda h,s,**kw:_cap(h,"log","query").target.count(s,**kw),
       "query":lambda h,s,**kw:[e.to_dict() for e in _cap(h,"log","query").target.query(s,**kw)],
       "tail":lambda h,s,count=100,**kw:[e.to_dict() for e in _cap(h,"log","query").target.tail(s,count,**kw)],
       "stats":lambda h,s:_cap(h,"log","query").target.stats(s),
-      "compact":lambda h,s:_cap(h,"log","compact").target.compact(s),
-      "retention":lambda h,s:_cap(h,"log","retention").target.enforce_retention(s),
+      "compact":log_compact,
+      "retention":log_retention,
     }
     modules={"fs":NativeModule("fs",{k:NativeFunction("fs."+k,v) for k,v in fs.items()}),
             "vector":NativeModule("vector",{k:NativeFunction("vector."+k,v) for k,v in vec.items()}),
