@@ -15,7 +15,7 @@ from __future__ import annotations
 import copy
 import re
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from typing import Any, Dict, List, Optional, Tuple
 
 from .schema import validate
@@ -178,7 +178,7 @@ class CapabilitySpec:
         if not isinstance(data, dict):
             raise CapabilityError("CapabilitySpec payload must be a mapping, got {0}".format(
                 type(data).__name__))
-        known = set(cls.__dataclass_fields__)
+        known = {f.name for f in fields(cls)}
         unknown = set(data) - known
         if unknown:
             raise CapabilityError("CapabilitySpec got unknown fields: {0}".format(
@@ -259,7 +259,7 @@ class CapabilityRecord:
     def from_dict(cls, data: Dict[str, Any]) -> "CapabilityRecord":
         if not isinstance(data, dict):
             raise CapabilityError("CapabilityRecord payload must be a mapping")
-        known = set(cls.__dataclass_fields__)
+        known = {f.name for f in fields(cls)}
         unknown = set(data) - known
         if unknown:
             raise CapabilityError("CapabilityRecord got unknown fields: {0}".format(

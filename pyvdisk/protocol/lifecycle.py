@@ -7,7 +7,7 @@ Everything here is stdlib-only and serialises to plain JSON-compatible dicts.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from typing import Any, Dict, List, Optional
 
 from ..core.records import LIFECYCLE_TRANSITIONS, NODE_LIFECYCLE, NODE_TERMINAL
@@ -111,7 +111,7 @@ class NodeHealth:
         if not isinstance(data, dict):
             raise LifecycleError("NodeHealth payload must be a dict, got {0}".format(
                 type(data).__name__))
-        unknown = set(data) - set(cls.__dataclass_fields__)
+        unknown = set(data) - {f.name for f in fields(cls)}
         if unknown:
             raise LifecycleError("NodeHealth got unknown fields: {0}".format(
                 ", ".join(sorted(unknown))))
@@ -185,7 +185,7 @@ class NodeDescriptor:
         if not isinstance(data, dict):
             raise LifecycleError("NodeDescriptor payload must be a dict, got {0}".format(
                 type(data).__name__))
-        unknown = set(data) - set(cls.__dataclass_fields__)
+        unknown = set(data) - {f.name for f in fields(cls)}
         if unknown:
             raise LifecycleError("NodeDescriptor got unknown fields: {0}".format(
                 ", ".join(sorted(unknown))))

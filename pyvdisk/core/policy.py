@@ -9,7 +9,7 @@ approval before the base decision stands.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Any, Dict, List, Optional, Tuple
 
 DECISIONS = ("allow", "deny", "approve")
@@ -81,7 +81,7 @@ class Rule:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Rule":
-        known = set(cls.__dataclass_fields__)
+        known = {f.name for f in fields(cls)}
         unknown = set(data) - known
         if unknown:
             raise PolicyError("Rule got unknown fields: {0}".format(", ".join(sorted(unknown))))

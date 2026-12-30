@@ -244,11 +244,8 @@ class ContextCompiler:
     def _cursor(self, device_id: Optional[str]) -> int:
         if not device_id or self.device_registry is None:
             return 0
-        cursor = getattr(self.device_registry, "cursor", None)
-        if not callable(cursor):
-            return 0
         try:
-            return int(cursor(device_id))
+            return int(self.device_registry.cursor(device_id))
         except Exception:
             return 0
 

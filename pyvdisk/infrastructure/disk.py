@@ -440,6 +440,7 @@ class DataDisk:
             )
         self.path=os.fspath(path); self.block_size=block_size; self.vfs=VFS(self.path,block_size); self._lock=threading.RLock(); self._mounted=False; self._metadata={}
         self._recovery_participants={}; self._recovery_report=None; self._checkpoint_error=None
+        self._compensation_failures = []
         self._checkpointing=False; self._wal_checkpoint=None
     @classmethod
     def create(cls,path,size_bytes,block_size=4096,label=""):
