@@ -1,7 +1,7 @@
 """Syscall dispatcher registration and error behaviour."""
 from __future__ import annotations
 
-import time
+from unittest.mock import patch
 
 import pytest
 
@@ -14,12 +14,12 @@ def test_default_clock_syscalls():
     dispatcher = default_dispatcher()
     stamp = dispatcher.dispatch(CallEnvelope(abi_version=1, syscall_nr=int(Syscall.CLOCK_MONOTONIC)))
     assert stamp.ok and stamp.value > 0
-    started = time.monotonic()
-    slept = dispatcher.dispatch(
-        CallEnvelope(abi_version=1, syscall_nr=int(Syscall.CLOCK_SLEEP), argc=1, args=(1_000_000,))
-    )
-    assert slept.ok
-    assert time.monotonic() - started >= 0.0005
+    with patch("pyvdisk.micro.syscall.time.sleep") as sleep:
+        slept = dispatcher.dispatch(
+            CallEnvelope(abi_version=1, syscall_nr=int(Syscall.CLOCK_SLEEP), argc=1, args=(1_000_000,))
+        )
+    assert slept.ok and slept.value == 0
+    sleep.assert_called_once_with(0.001)
 
 
 def test_unknown_syscall_is_enosys():

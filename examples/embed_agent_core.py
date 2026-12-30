@@ -232,4 +232,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # A redirected Windows console may use a code page without Chinese.
+    # Keep the caller's encoding and escape only unrepresentable characters.
+    sys.stdout.reconfigure(errors="backslashreplace")
     sys.exit(main())
