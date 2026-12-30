@@ -12,13 +12,13 @@ import http.server
 import os
 import posixpath
 import shutil
-import signal
 import subprocess
 import tempfile
 import threading
 import time
 from pathlib import Path
 
+from ... import compat
 from ..errors import ErrorCode, MSError
 from ..manifest import ProgramManifest
 from ..protocol import ExecutionRequest, ExecutionResult
@@ -126,20 +126,15 @@ class WebViewExecutor:
             command,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=(os.name == "posix"),
+            encoding="utf-8",
+            errors="replace",
+            start_new_session=compat.IS_POSIX,
         )
         try:
             stdout, stderr = process.communicate(timeout=max(0.05, wall_ms / 1000.0))
             return process.returncode, stdout or "", stderr or "", False
         except subprocess.TimeoutExpired:
-            if os.name == "posix":
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            else:
-                process.kill()
+            compat.kill_process_group(process)
             stdout, stderr = process.communicate()
             return 124, stdout or "", stderr or "", True
 

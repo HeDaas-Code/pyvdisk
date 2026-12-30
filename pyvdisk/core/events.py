@@ -200,10 +200,9 @@ class EventBus:
                     "cursors": {key: dict(value) for key, value in cursors.items()},
                     "events": {key: dict(value) for key, value in ingested.items()},
                 }
-        setter = getattr(self.backend, "set", None)
-        if setter is None:
+        if not callable(getattr(self.backend, "set", None)):
             raise EventError("backend has no set(key, value)")
-        setter(BACKEND_KEY, payload)
+        self.backend.set(BACKEND_KEY, payload)
 
     # -- internal ---------------------------------------------------------
 

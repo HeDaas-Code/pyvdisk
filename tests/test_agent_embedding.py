@@ -67,11 +67,13 @@ class EmbeddedCoreTests(unittest.TestCase):
             self.assertEqual(persona.agent_id, core.identity.agent_id)
 
     def test_create_refuses_to_overwrite(self):
-        AgentCore.create(self.path, AgentCoreConfig(display_name="Echo",
-                                                    size_bytes=8 * 1024 * 1024))
+        config = AgentCoreConfig(display_name="Echo", size_bytes=8 * 1024 * 1024)
+        with AgentCore.create(self.path, config) as core:
+            agent_id = core.identity.agent_id
         with self.assertRaises(AgentCoreError):
-            AgentCore.create(self.path, AgentCoreConfig(display_name="Echo",
-                                                        size_bytes=8 * 1024 * 1024))
+            AgentCore.create(self.path, config)
+        with self.open_core(auto_create=False) as reopened:
+            self.assertEqual(reopened.identity.agent_id, agent_id)
 
     def test_device_registration_and_activation(self):
         with self.open_core() as core:

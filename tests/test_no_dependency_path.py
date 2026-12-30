@@ -227,6 +227,28 @@ def test_a_flat_written_collection_is_readable_with_hnswlib(tmp_path):
         assert _ids(disk.search("docs", [1.0, 0.0, 0.0], k=3)) == ["a", "c", "b"]
 
 
+def test_unsupported_wasmtime_does_not_block_other_executors(tmp_path):
+    # wasmtime raises RuntimeError at import on unsupported architectures.
+    (tmp_path / "wasmtime.py").write_text(
+        "raise RuntimeError('unsupported architecture')\n", encoding="utf-8"
+    )
+    script = textwrap.dedent("""
+        import sys
+        sys.path.insert(0, sys.argv[1])
+        from pyvdisk.micro.executors import VScriptExecutor, WasmExecutor
+        from pyvdisk.micro.errors import ErrorCode, MSError
+        assert VScriptExecutor().descriptor().formats
+        try:
+            WasmExecutor().submit(None, None)
+        except MSError as exc:
+            assert exc.code is ErrorCode.MS_ENOSYS
+        else:
+            raise AssertionError("unavailable runtime accepted a request")
+    """)
+    subprocess.run([sys.executable, "-S", "-c", script, str(tmp_path)],
+                   cwd=ROOT, check=True, timeout=30)
+
+
 # ---- the example the user actually runs -----------------------------------
 
 def _run_quickstart(workdir: Path, block_hnswlib: bool) -> subprocess.CompletedProcess:

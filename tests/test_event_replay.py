@@ -19,6 +19,16 @@ class MemoryBackend:
 # --- append / read -----------------------------------------------------------
 
 
+def test_invalid_backend_setter_does_not_publish_event():
+    backend = MemoryBackend()
+    backend.set = False
+    bus = EventBus(backend)
+    with pytest.raises(EventError, match="backend has no set"):
+        bus.append("task", "task.created", "node-1", "agent-1")
+    assert bus.count("task") == 0
+    assert bus.last_seq("task") == 0
+
+
 def test_append_returns_envelope_and_read_roundtrip():
     b = EventBus()
     event = b.append("task", "task.created", "node-1", "agent-1", {"goal": "build"})

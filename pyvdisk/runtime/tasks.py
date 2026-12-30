@@ -20,6 +20,7 @@ Design rules
 from __future__ import annotations
 
 import time
+from dataclasses import fields
 from typing import Any, Dict, List, Optional, Protocol, runtime_checkable
 
 from ..core.records import (
@@ -227,8 +228,9 @@ class TaskRuntime:
     @staticmethod
     def _save_run_with(run: RunAttempt, **changes) -> RunAttempt:
         nxt = _copy_run(run)
+        known = {f.name for f in fields(nxt)}
         for key, value in changes.items():
-            if key not in nxt.__dataclass_fields__:
+            if key not in known:
                 raise TaskRuntimeError("RunAttempt has no field {0!r}".format(key))
             setattr(nxt, key, value)
         nxt.updated_at_ns = _now_ns()
@@ -242,8 +244,9 @@ class TaskRuntime:
     @staticmethod
     def _save_step_with(step: TaskStep, **changes) -> TaskStep:
         nxt = _copy_step(step)
+        known = {f.name for f in fields(nxt)}
         for key, value in changes.items():
-            if key not in nxt.__dataclass_fields__:
+            if key not in known:
                 raise TaskRuntimeError("TaskStep has no field {0!r}".format(key))
             setattr(nxt, key, value)
         try:

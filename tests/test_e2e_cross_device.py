@@ -9,7 +9,7 @@ from pyvdisk.device.transport import LoopbackTransport
 from pyvdisk.protocol.envelopes import EventEnvelope
 
 if __package__:
-    from .fixtures_agent_core import AGENT_ID, CONTINUITY_ID, DESKTOP_ID, MOBILE_ID, DevicePair
+    from tests.fixtures_agent_core import AGENT_ID, CONTINUITY_ID, DESKTOP_ID, MOBILE_ID, DevicePair
 else:
     from fixtures_agent_core import AGENT_ID, CONTINUITY_ID, DESKTOP_ID, MOBILE_ID, DevicePair
 

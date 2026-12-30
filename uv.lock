@@ -449,7 +449,7 @@ requires-dist = [
     { name = "fusepy", marker = "extra == 'fuse'" },
     { name = "hnswlib", marker = "extra == 'vector'", specifier = ">=0.8.0" },
     { name = "pytest", marker = "extra == 'dev'" },
-    { name = "setuptools", marker = "extra == 'dev'", specifier = ">=61.0" },
+    { name = "setuptools", marker = "extra == 'dev'", specifier = ">=77.0.3" },
     { name = "wasmtime", marker = "extra == 'wasm'", specifier = ">=15" },
 ]
 provides-extras = ["vector", "fuse", "wasm", "dev"]

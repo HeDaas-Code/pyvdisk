@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import time
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Dict, List, Optional
 
 SCHEMA_VERSION = 1
@@ -88,8 +88,7 @@ class CoreObject:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]):
-        fields = {f for f in cls.__dataclass_fields__}
-        unknown = set(data) - fields
+        unknown = set(data) - {f.name for f in fields(cls)}
         if unknown:
             raise SchemaError("{0} got unknown fields: {1}".format(
                 cls.__name__, ", ".join(sorted(unknown))))
@@ -163,8 +162,9 @@ class PersonaState(CoreObject):
 
     def bump(self, source_event: str, **changes) -> "PersonaState":
         nxt = self.copy()
+        known = {f.name for f in fields(self)}
         for key, value in changes.items():
-            if key not in self.__dataclass_fields__:
+            if key not in known:
                 raise SchemaError("persona has no field {0}".format(key))
             setattr(nxt, key, value)
         nxt.version = self.version + 1
@@ -325,7 +325,7 @@ class TaskStep:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "TaskStep":
-        known = set(cls.__dataclass_fields__)
+        known = {f.name for f in fields(cls)}
         unknown = set(data) - known
         if unknown:
             raise SchemaError("TaskStep got unknown fields: {0}".format(", ".join(sorted(unknown))))
@@ -365,11 +365,10 @@ class TaskRecord(CoreObject):
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "TaskRecord":
-        known = set(cls.__dataclass_fields__) - {"steps"}
-        unknown = set(data) - set(cls.__dataclass_fields__)
+        unknown = set(data) - {f.name for f in fields(cls)}
         if unknown:
             raise SchemaError("TaskRecord got unknown fields: {0}".format(", ".join(sorted(unknown))))
-        payload = {k: v for k, v in data.items() if k in known}
+        payload = dict(data)
         payload["steps"] = [TaskStep.from_dict(s) for s in data.get("steps", [])]
         return cls(**payload)
 

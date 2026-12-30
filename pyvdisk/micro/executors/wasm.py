@@ -12,7 +12,7 @@ from ..registry import ExecutorDescriptor, ExecutorKind
 
 try:  # optional accelerator-style dependency, like hnswlib
     import wasmtime  # type: ignore
-except Exception:  # pragma: no cover - exercised when the extra is absent
+except (ImportError, OSError, RuntimeError):  # absent, missing native library or unsupported CPU
     wasmtime = None
 
 
@@ -53,7 +53,7 @@ class WasmExecutor:
     def submit(self, manifest, request):
         # type: (ProgramManifest, ExecutionRequest) -> ExecutionResult
         if wasmtime is None:
-            raise MSError(ErrorCode.MS_ENOSYS, "wasmtime is not installed; install pyvdisk[wasm]")
+            raise MSError(ErrorCode.MS_ENOSYS, "wasmtime is unavailable; install pyvdisk[wasm] on a supported platform")
         started = time.monotonic()
         try:
             module_bytes = self._module_bytes(manifest, request)
