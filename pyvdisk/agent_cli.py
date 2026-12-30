@@ -84,8 +84,7 @@ def _event_topics(disk) -> Dict[str, int]:
     from .core.events import EventBus
 
     bus = EventBus(disk.checkpoints)
-    names = sorted(getattr(bus, "_events", {}).keys())
-    return {name: bus.last_seq(name) for name in names}
+    return {name: bus.last_seq(name) for name in bus.topics()}
 
 
 def _collect_status(disk, state) -> Dict[str, Any]:

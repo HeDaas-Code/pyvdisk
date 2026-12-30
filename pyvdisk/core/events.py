@@ -5,12 +5,10 @@ persona bump, a task transition and a memory write all become one envelope on a
 topic. It is stdlib-only and stores plain JSON-ready dicts, so any backend with
 ``get``/``set`` can persist it.
 
-Wire format
------------
-Events are :class:`pyvdisk.protocol.envelopes.EventEnvelope` when that module is
-importable. Until it lands, the bus falls back to a local dict-backed view with
-the same surface (``to_dict`` / ``from_dict`` / attribute access), so callers can
-be written once and keep working either way.
+Appends and restores both use the protocol's validated EventEnvelope.
+The backend stores a topic map of plain dictionaries. The empty string
+(never a valid topic) carries the retained floors and cross-topic order.
+A legacy topic map is readable without metadata.
 
 Semantics
 ---------
@@ -22,15 +20,15 @@ Semantics
 """
 from __future__ import annotations
 
-import time
-import uuid
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from dataclasses import dataclass
+from itertools import islice
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
-__all__ = ["EventError", "SequenceViolation", "EventBus"]
+from ..protocol.envelopes import EnvelopeError, EventEnvelope, make_event
+
+__all__ = ["EventError", "SequenceViolation", "ReplayGap", "EventIngestResult", "EventBus"]
 
 BACKEND_KEY = "__events__"
-
-_NULLABLE_IDS = ("device_id", "task_id", "step_id", "causation_id")
 
 
 # --- errors ------------------------------------------------------------------
@@ -44,143 +42,30 @@ class SequenceViolation(EventError):
     """Raised when stored sequence numbers are not strictly increasing."""
 
 
-# --- envelope adapter --------------------------------------------------------
+class ReplayGap(EventError):
+    """Raised when an ingested device event skips the durable cursor."""
 
-
-class _DictEnvelope:
-    """Minimal stand-in for EventEnvelope until the protocol module lands."""
-
-    __slots__ = (
-        "event_id", "sequence", "topic", "type", "source_node", "agent_id",
-        "device_id", "task_id", "step_id", "causation_id", "timestamp_ns",
-        "payload", "schema_version",
-    )
-
-    def __init__(
-        self,
-        event_id: str,
-        sequence: int,
-        topic: str,
-        type: str,
-        source_node: str,
-        agent_id: str,
-        device_id: Optional[str] = None,
-        task_id: Optional[str] = None,
-        step_id: Optional[str] = None,
-        causation_id: Optional[str] = None,
-        timestamp_ns: int = 0,
-        payload: Optional[Dict[str, Any]] = None,
-        schema_version: int = 1,
-    ) -> None:
-        self.event_id = event_id
-        self.sequence = sequence
+    def __init__(self, topic: str, expected: int, received: int, cursor: int) -> None:
         self.topic = topic
-        self.type = type
-        self.source_node = source_node
-        self.agent_id = agent_id
-        self.device_id = device_id
-        self.task_id = task_id
-        self.step_id = step_id
-        self.causation_id = causation_id
-        self.timestamp_ns = timestamp_ns
-        self.payload = dict(payload or {})
-        self.schema_version = schema_version
-
-    def to_dict(self) -> Dict[str, Any]:
-        return {
-            "event_id": self.event_id,
-            "sequence": self.sequence,
-            "topic": self.topic,
-            "type": self.type,
-            "source_node": self.source_node,
-            "agent_id": self.agent_id,
-            "device_id": self.device_id,
-            "task_id": self.task_id,
-            "step_id": self.step_id,
-            "causation_id": self.causation_id,
-            "timestamp_ns": self.timestamp_ns,
-            "payload": dict(self.payload),
-            "schema_version": self.schema_version,
-        }
-
-    @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> "_DictEnvelope":
-        known = {name: data[name] for name in cls.__slots__ if name in data}
-        return cls(**known)  # type: ignore[arg-type]
-
-
-def _protocol():
-    """Return the protocol module's (EventEnvelope, make_event) or (None, None)."""
-    try:  # pragma: no cover - exercised only once the module exists
-        from ..protocol.envelopes import EventEnvelope, make_event  # noqa: F401
-    except Exception:
-        return None, None
-    return EventEnvelope, make_event
-
-
-def _to_dict(event: Any) -> Dict[str, Any]:
-    if isinstance(event, dict):
-        return dict(event)
-    to_dict = getattr(event, "to_dict", None)
-    if callable(to_dict):
-        return to_dict()
-    fields = _DictEnvelope.__slots__
-    return {name: getattr(event, name) for name in fields}
-
-
-def _field(event: Any, name: str) -> Any:
-    if isinstance(event, dict):
-        return event.get(name)
-    return getattr(event, name, None)
-
-
-def _build(
-    *,
-    event_id: str,
-    sequence: int,
-    topic: str,
-    type: str,
-    source_node: str,
-    agent_id: str,
-    payload: Optional[Dict[str, Any]],
-    ids: Dict[str, Optional[str]],
-) -> Any:
-    _, make_event = _protocol()
-    if make_event is not None:
-        kwargs = {"event_id": event_id}
-        kwargs.update({k: v for k, v in ids.items() if v is not None})
-        return make_event(
-            topic, type, source_node, agent_id, dict(payload or {}),
-            sequence=sequence, **kwargs
+        self.expected = expected
+        self.received = received
+        self.cursor = cursor
+        super().__init__(
+            "event gap on {0!r}: expected {1}, received {2}".format(
+                topic, expected, received
+            )
         )
-    return _DictEnvelope(
-        event_id=event_id,
-        sequence=sequence,
-        topic=topic,
-        type=type,
-        source_node=source_node,
-        agent_id=agent_id,
-        device_id=ids.get("device_id"),
-        task_id=ids.get("task_id"),
-        step_id=ids.get("step_id"),
-        causation_id=ids.get("causation_id"),
-        timestamp_ns=time.time_ns(),
-        payload=dict(payload or {}),
-        schema_version=1,
-    )
 
 
-def _restore(data: Dict[str, Any]) -> Any:
-    envelope_cls, _ = _protocol()
-    if envelope_cls is not None:
-        try:
-            return envelope_cls.from_dict(data)
-        except Exception:
-            pass
-    return _DictEnvelope.from_dict(data)
+@dataclass(frozen=True)
+class EventIngestResult:
+    """Result of a durable event ingest operation."""
 
-
-# --- bus ---------------------------------------------------------------------
+    event: Optional[EventEnvelope]
+    source_sequence: int
+    local_sequence: int
+    cursor: int
+    duplicate: bool = False
 
 
 class EventBus:
@@ -192,11 +77,13 @@ class EventBus:
         self.backend = backend
         self.capacity = int(capacity)
         self.dropped = 0
-        self._events: Dict[str, List[Any]] = {}
-        self._log: List[Tuple[str, Any]] = []
-        self._by_id: Dict[str, Any] = {}
+        self._events: Dict[str, List[EventEnvelope]] = {}
+        self._log: List[EventEnvelope] = []
+        self._by_id: Dict[str, EventEnvelope] = {}
         self._last: Dict[str, int] = {}
         self._floor: Dict[str, int] = {}
+        self._ingest_cursors: Dict[str, Dict[str, int]] = {}
+        self._ingest_events: Dict[str, Dict[str, Any]] = {}
         self._load()
 
     # -- persistence ------------------------------------------------------
@@ -204,36 +91,115 @@ class EventBus:
     def _load(self) -> None:
         if self.backend is None:
             return
-        try:
-            raw = self.backend.get(BACKEND_KEY)
-        except Exception:
-            raw = None
-        if not raw:
+        raw = self.backend.get(BACKEND_KEY)
+        if raw is None:
             return
         if not isinstance(raw, dict):
             raise EventError("backend {0!r} is not a topic map".format(BACKEND_KEY))
+        meta = raw.get("", {})
+        if not isinstance(meta, dict) or set(meta) - {"floor", "order", "ingest"}:
+            raise EventError("invalid event metadata")
+        floors = meta.get("floor", {})
+        if not isinstance(floors, dict):
+            raise EventError("invalid event floors")
+        for topic, floor in floors.items():
+            if not isinstance(topic, str) or not topic or type(floor) is not int or floor < 0:
+                raise EventError("invalid event floor")
+            self._floor[topic] = self._last[topic] = floor
+            self._events[topic] = []
+        self._ingest_cursors = {}
+        self._ingest_events = {}
+        ingest = meta.get("ingest", {})
+        if ingest:
+            if not isinstance(ingest, dict) or set(ingest) - {"cursors", "events"}:
+                raise EventError("invalid event ingest metadata")
+            cursors = ingest.get("cursors", {})
+            ingested = ingest.get("events", {})
+            if not isinstance(cursors, dict) or not isinstance(ingested, dict):
+                raise EventError("invalid event ingest metadata")
+            for device_id, topics in cursors.items():
+                if not isinstance(device_id, str) or not device_id or not isinstance(topics, dict):
+                    raise EventError("invalid event ingest cursor table")
+                checked = {}
+                for topic, sequence in topics.items():
+                    if (not isinstance(topic, str) or not topic
+                            or type(sequence) is not int or sequence < 0):
+                        raise EventError("invalid event ingest cursor")
+                    checked[topic] = sequence
+                self._ingest_cursors[device_id] = checked
+            for event_id, record in ingested.items():
+                if not isinstance(event_id, str) or not event_id or not isinstance(record, dict):
+                    raise EventError("invalid event ingest record")
+                device_id = record.get("device_id")
+                topic = record.get("topic")
+                source_sequence = record.get("source_sequence")
+                local_sequence = record.get("local_sequence")
+                if (not isinstance(device_id, str) or not device_id
+                        or not isinstance(topic, str) or not topic
+                        or type(source_sequence) is not int or source_sequence < 1
+                        or type(local_sequence) is not int or local_sequence < 1):
+                    raise EventError("invalid event ingest record")
+                self._ingest_events[event_id] = {
+                    "device_id": device_id,
+                    "topic": topic,
+                    "source_sequence": source_sequence,
+                    "local_sequence": local_sequence,
+                }
         for topic, records in raw.items():
-            seqs: List[int] = []
-            for record in records or []:
-                event = _restore(dict(record))
-                self._events.setdefault(topic, []).append(event)
-                self._log.append((topic, event))
-                self._by_id[_field(event, "event_id")] = event
-                seqs.append(int(_field(event, "sequence") or 0))
-            if seqs != sorted(set(seqs)):
-                raise SequenceViolation(
-                    "topic {0!r} restored with non-increasing sequences: {1}".format(topic, seqs)
-                )
-            self._last[topic] = seqs[-1] if seqs else 0
+            if topic == "":
+                continue
+            if not isinstance(topic, str) or not topic or not isinstance(records, list):
+                raise EventError("invalid event list for topic {0!r}".format(topic))
+            previous = self._floor.get(topic, 0)
+            for index, record in enumerate(records):
+                try:
+                    event = EventEnvelope.from_dict(record)
+                except EnvelopeError as exc:
+                    raise EventError(
+                        "invalid event in topic {0!r} at index {1}: {2}".format(topic, index, exc)
+                    ) from exc
+                if event.topic != topic or event.event_id in self._by_id:
+                    raise EventError("misplaced or duplicate event in topic {0!r}".format(topic))
+                if event.sequence <= previous:
+                    raise SequenceViolation(
+                        "topic {0!r} restored sequence {1} after {2}".format(
+                            topic, event.sequence, previous)
+                    )
+                self._index(event)
+                previous = event.sequence
+        if "order" in meta:
+            order = meta["order"]
+            if not isinstance(order, list) or len(order) != len(self._log):
+                raise EventError("invalid event order")
+            streams = {key: iter(rows) for key, rows in self._events.items()}
+            try:
+                self._log = [next(streams[key]) for key in order]
+            except (KeyError, StopIteration, TypeError) as exc:
+                raise EventError("inconsistent event order") from exc
         self._enforce_capacity()
 
-    def _persist(self) -> None:
+    def _persist(self, log: List[EventEnvelope], floor: Dict[str, int],
+                 ingest_cursors: Optional[Dict[str, Dict[str, int]]] = None,
+                 ingest_events: Optional[Dict[str, Dict[str, Any]]] = None) -> None:
         if self.backend is None:
             return
-        payload = {
-            topic: [_to_dict(event) for event in events]
-            for topic, events in self._events.items()
-        }
+        payload = {}
+        for event in log:
+            payload.setdefault(event.topic, []).append(event.to_dict())
+        # The checkpoint backend sorts JSON keys. A per-topic map alone
+        # cannot preserve interleaving or the cursor of an emptied topic.
+        cursors = self._ingest_cursors if ingest_cursors is None else ingest_cursors
+        ingested = self._ingest_events if ingest_events is None else ingest_events
+        if floor or len(payload) > 1 or cursors or ingested:
+            payload[""] = {
+                "floor": dict(floor),
+                "order": [e.topic for e in log],
+            }
+            if cursors or ingested:
+                payload[""]["ingest"] = {
+                    "cursors": {key: dict(value) for key, value in cursors.items()},
+                    "events": {key: dict(value) for key, value in ingested.items()},
+                }
         setter = getattr(self.backend, "set", None)
         if setter is None:
             raise EventError("backend has no set(key, value)")
@@ -241,22 +207,20 @@ class EventBus:
 
     # -- internal ---------------------------------------------------------
 
+    def _index(self, event: EventEnvelope) -> None:
+        self._events.setdefault(event.topic, []).append(event)
+        self._log.append(event)
+        self._by_id[event.event_id] = event
+        self._last[event.topic] = event.sequence
+
     def _enforce_capacity(self) -> None:
         while len(self._log) > self.capacity:
-            topic, event = self._log.pop(0)
-            bucket = self._events.get(topic, [])
-            if bucket and bucket[0] is event:
-                bucket.pop(0)
-            elif event in bucket:
-                bucket.remove(event)
-            seq = int(_field(event, "sequence") or 0)
-            if seq > self._floor.get(topic, 0):
-                self._floor[topic] = seq
-            self._by_id.pop(_field(event, "event_id"), None)
+            event = self._log.pop(0)
+            self._events[event.topic].pop(0)
+            self._floor[event.topic] = event.sequence
+            self._by_id.pop(event.event_id)
+            self._ingest_events.pop(event.event_id, None)
             self.dropped += 1
-
-    def _topic_events(self, topic: str) -> List[Any]:
-        return self._events.setdefault(topic, [])
 
     def topics(self) -> List[str]:
         """Return known topic names in deterministic order."""
@@ -277,7 +241,7 @@ class EventBus:
         step_id: Optional[str] = None,
         causation_id: Optional[str] = None,
         event_id: Optional[str] = None,
-    ) -> Any:
+    ) -> EventEnvelope:
         if not topic:
             raise EventError("topic must be a non-empty string")
         if not type:
@@ -285,42 +249,108 @@ class EventBus:
         if not agent_id:
             raise EventError("agent_id must be a non-empty string")
 
-        event_id = event_id or ("evt-" + uuid.uuid4().hex[:16])
-        existing = self._by_id.get(event_id)
-        if existing is not None:
-            return existing
+        if event_id and event_id in self._by_id:
+            return self._by_id[event_id]
 
-        sequence = self._last.get(topic, 0) + 1
-        if sequence <= self._floor.get(topic, 0):
-            raise SequenceViolation(
-                "topic {0!r} would reuse sequence {1} (floor {2})".format(
-                    topic, sequence, self._floor.get(topic, 0))
-            )
-
-        event = _build(
+        event = make_event(
+            topic, type, source_node, agent_id, payload,
+            sequence=self._last.get(topic, 0) + 1,
             event_id=event_id,
-            sequence=sequence,
-            topic=topic,
-            type=type,
-            source_node=source_node,
-            agent_id=agent_id,
-            payload=payload,
-            ids={
-                "device_id": device_id,
-                "task_id": task_id,
-                "step_id": step_id,
-                "causation_id": causation_id,
-            },
+            device_id=device_id,
+            task_id=task_id,
+            step_id=step_id,
+            causation_id=causation_id,
         )
-        self._topic_events(topic).append(event)
-        self._log.append((topic, event))
-        self._by_id[event_id] = event
-        self._last[topic] = sequence
+        # Publish to readers and the idempotency index only after commit.
+        if self.backend is not None:
+            floor = self._floor.copy()
+            if len(self._log) == self.capacity:
+                oldest = self._log[0]
+                floor[oldest.topic] = oldest.sequence
+                retained = self._log[1:]
+            else:
+                retained = self._log
+            self._persist([*retained, event], floor)
+        self._index(event)
         self._enforce_capacity()
-        self._persist()
         return event
 
+    def ingest(self, event: EventEnvelope, device_id: str) -> EventIngestResult:
+        """Persist one device event and advance its source cursor.
+
+        The source cursor and the event record are written in the same backend
+        value. A retry with the same event ID is idempotent. A future sequence
+        is rejected with :class:`ReplayGap` until the missing history arrives.
+        """
+        if not isinstance(event, EventEnvelope):
+            raise EventError("event must be an EventEnvelope")
+        event.validate()
+        if not isinstance(device_id, str) or not device_id:
+            raise EventError("device_id must be a non-empty string")
+        if event.device_id not in (None, device_id):
+            raise EventError("event device_id does not match ingest device")
+        if type(event.sequence) is not int or event.sequence < 1:
+            raise EventError("ingested event sequence must be >= 1")
+
+        record = self._ingest_events.get(event.event_id)
+        if record is not None:
+            if ((record["device_id"], record["topic"], record["source_sequence"])
+                    != (device_id, event.topic, event.sequence)):
+                raise EventError("event_id was already ingested with different identity")
+            return EventIngestResult(
+                self._by_id.get(event.event_id), event.sequence,
+                record["local_sequence"],
+                self._ingest_cursors.get(device_id, {}).get(event.topic, event.sequence),
+                duplicate=True,
+            )
+
+        if event.event_id in self._by_id:
+            raise EventError("event_id already exists outside the ingest cursor")
+        current = self._ingest_cursors.get(device_id, {}).get(event.topic, 0)
+        if event.sequence <= current:
+            return EventIngestResult(None, event.sequence, 0, current, duplicate=True)
+        if event.sequence != current + 1:
+            raise ReplayGap(event.topic, current + 1, event.sequence, current)
+
+        stored = make_event(
+            event.topic, event.type, event.source_node, event.agent_id,
+            event.payload, sequence=self._last.get(event.topic, 0) + 1,
+            event_id=event.event_id, device_id=event.device_id,
+            task_id=event.task_id, step_id=event.step_id,
+            causation_id=event.causation_id, timestamp_ns=event.timestamp_ns,
+        )
+        floor = self._floor.copy()
+        retained = self._log
+        if len(self._log) == self.capacity:
+            oldest = self._log[0]
+            floor[oldest.topic] = oldest.sequence
+            retained = self._log[1:]
+        log = [*retained, stored]
+        cursors = {key: dict(value) for key, value in self._ingest_cursors.items()}
+        cursors.setdefault(device_id, {})[event.topic] = event.sequence
+        ingested = {key: dict(value) for key, value in self._ingest_events.items()}
+        ingested[event.event_id] = {
+            "device_id": device_id,
+            "topic": event.topic,
+            "source_sequence": event.sequence,
+            "local_sequence": stored.sequence,
+        }
+        self._persist(log, floor, cursors, ingested)
+        self._index(stored)
+        self._ingest_cursors = cursors
+        self._ingest_events = ingested
+        self._enforce_capacity()
+        return EventIngestResult(stored, event.sequence, stored.sequence, event.sequence)
+
     # -- read -------------------------------------------------------------
+
+    def iter_after(self, after_seq: int = 0, *, topic: Optional[str] = None,
+                   agent_id: Optional[str] = None) -> Iterator[EventEnvelope]:
+        """Yield matching events in log order, applying the cursor per topic."""
+        source = self._log if topic is None else self._events.get(topic, [])
+        for event in source:
+            if event.sequence > after_seq and (agent_id is None or event.agent_id == agent_id):
+                yield event
 
     def read(
         self,
@@ -328,34 +358,26 @@ class EventBus:
         after_seq: int = 0,
         limit: int = 100,
         agent_id: Optional[str] = None,
-    ) -> List[Any]:
+    ) -> List[EventEnvelope]:
         if limit <= 0:
             return []
-        if topic is None:
-            source = [event for _, event in self._log]
-        else:
-            source = list(self._events.get(topic, ()))
-        result: List[Any] = []
-        for event in source:
-            if int(_field(event, "sequence") or 0) <= after_seq:
-                continue
-            if agent_id is not None and _field(event, "agent_id") != agent_id:
-                continue
-            result.append(event)
-            if len(result) >= limit:
-                break
-        return result
+        # A dense topic lets paginated readers jump straight to the requested
+        # window. A global read can mix sequence numbers from different topics.
+        if topic is not None and agent_id is None:
+            source = self._events.get(topic, [])
+            if source and source[-1].sequence - source[0].sequence + 1 == len(source):
+                start = max(0, after_seq + 1 - source[0].sequence)
+                return source[start:start + limit]
+        return list(islice(self.iter_after(after_seq, topic=topic, agent_id=agent_id), limit))
 
-    def replay(self, topic: str, handler: Callable[[Any], None], after_seq: int = 0) -> int:
+    def replay(self, topic: str, handler: Callable[[EventEnvelope], None], after_seq: int = 0) -> int:
         if handler is None:
             raise EventError("handler is required")
-        seen = 0
-        for event in list(self._events.get(topic, ())):
-            if int(_field(event, "sequence") or 0) <= after_seq:
-                continue
+        # Snapshot before invoking handlers, which may append to this topic.
+        events = self.read(topic, after_seq=after_seq, limit=self.count(topic))
+        for event in events:
             handler(event)
-            seen += 1
-        return seen
+        return len(events)
 
     def last_seq(self, topic: Optional[str] = None) -> int:
         if topic is not None:
@@ -366,23 +388,16 @@ class EventBus:
         topics = [topic] if topic is not None else sorted(self._events)
         for name in topics:
             events = self._events.get(name, [])
-            seqs = [int(_field(event, "sequence") or 0) for event in events]
             floor = self._floor.get(name, 0)
-            expected = list(range(floor + 1, floor + 1 + len(seqs)))
-            if seqs != expected:
+            if self._last.get(name, 0) != floor + len(events):
                 return False
-            last = self._last.get(name, 0)
-            if seqs:
-                if seqs[-1] != last:
+            for seq, event in enumerate(events, start=floor + 1):
+                if (event.sequence != seq or event.topic != name
+                        or self._by_id.get(event.event_id) is not event):
                     return False
-            elif last != floor:
-                return False
-            ids = [_field(event, "event_id") for event in events]
-            if len(ids) != len(set(ids)):
-                return False
         return True
 
-    def by_id(self, event_id: str) -> Optional[Any]:
+    def by_id(self, event_id: str) -> Optional[EventEnvelope]:
         return self._by_id.get(event_id)
 
     def count(self, topic: Optional[str] = None) -> int:
@@ -396,21 +411,20 @@ class EventBus:
         bucket = self._events.get(topic)
         if not bucket:
             return 0
-        removed = [event for event in bucket if int(_field(event, "sequence") or 0) <= upto_seq]
-        if not removed:
+        count = 0
+        for event in bucket:
+            if event.sequence > upto_seq:
+                break
+            count += 1
+        if not count:
             return 0
-        remaining = [event for event in bucket if int(_field(event, "sequence") or 0) > upto_seq]
-        for event in removed:
-            event_id = _field(event, "event_id")
-            self._by_id.pop(event_id, None)
-        removed_ids = {id(event) for event in removed}
-        self._log = [
-            (name, event) for name, event in self._log
-            if not (name == topic and id(event) in removed_ids)
-        ]
-        self._events[topic] = remaining
-        high = max(int(_field(event, "sequence") or 0) for event in removed)
-        if high > self._floor.get(topic, 0):
-            self._floor[topic] = high
-        self._persist()
-        return len(removed)
+        log = [e for e in self._log if e.topic != topic or e.sequence > upto_seq]
+        floor = dict(self._floor)
+        floor[topic] = bucket[count - 1].sequence
+        self._persist(log, floor)
+        for event in bucket[:count]:
+            self._by_id.pop(event.event_id)
+        del bucket[:count]
+        self._floor = floor
+        self._log = log
+        return count

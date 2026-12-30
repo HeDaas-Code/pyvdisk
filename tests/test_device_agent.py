@@ -8,6 +8,7 @@ import pytest
 from pyvdisk.core.records import DeviceRecord
 from pyvdisk.device.local import CapabilityError, CapabilitySpec, LocalDeviceAgent, LocalResponse
 from pyvdisk.device.registry import DEVICES_KEY, DeviceError, DeviceRegistry
+from pyvdisk.protocol.envelopes import ResponseEnvelope, make_request
 
 
 class FakeStore:
@@ -289,6 +290,36 @@ def test_handle_success():
     as_dict = response.to_dict()
     assert set(as_dict) == {"request_id", "status", "output", "observations", "artifacts",
                             "error", "metrics", "event_seq", "device_id"}
+
+
+def test_local_handler_accepts_protocol_input_and_preserves_explicit_empty_input():
+    agent = make_agent()
+    request = make_request("echo", "agent-1", {"x": 1})
+    assert agent.handle(request).output == {"echo": {"x": 1}}
+    assert agent.handle(request.to_dict()).output == {"echo": {"x": 1}}
+    mixed = {"capability": "echo", "input": {}, "payload": {"old": True}}
+    assert agent.handle(mixed).output == {"echo": {}}
+    response = agent.call(request)
+    assert ResponseEnvelope.unwire(response.wire()) == response
+    assert response.request_id == request.request_id
+    assert response.output == {"echo": {"x": 1}}
+
+
+@pytest.mark.parametrize("agent_id,device_id,deadline,code", [
+    ("elsewhere", "dev-1", None, "agent_mismatch"),
+    ("agent-1", "dev-2", None, "device_mismatch"),
+    ("agent-1", "dev-1", 1, "deadline_exceeded"),
+])
+def test_local_transport_rejects_misdirected_or_expired_calls(agent_id, device_id, deadline, code):
+    called = []
+    agent = LocalDeviceAgent("dev-1", "agent-1", [CapabilitySpec("echo", called.append)])
+    request = make_request("echo", agent_id, device_id=device_id, deadline_ns=deadline)
+    response = agent.call(request)
+    assert response.status == "rejected"
+    assert response.error["code"] == code
+    assert response.request_id == request.request_id
+    assert agent.handle(request.to_dict()).error["code"] == code
+    assert not called
 
 
 def test_handle_unknown_capability_rejected():

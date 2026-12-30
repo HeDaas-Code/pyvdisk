@@ -15,7 +15,8 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import asdict, dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from itertools import islice
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
 #: 未传入 policy 时的默认约束。
 DEFAULT_POLICY: Dict[str, Any] = {
@@ -175,7 +176,7 @@ class ContextCompiler:
         identity_provider: Optional[Callable[[], Any]] = None,
         persona_provider: Optional[Callable[[], Any]] = None,
         intent_provider: Optional[Callable[[], Any]] = None,
-        event_provider: Optional[Callable[[int], List[Dict[str, Any]]]] = None,
+        event_provider: Optional[Callable[[int], Iterable[Any]]] = None,
         policy: Optional[Dict[str, Any]] = None,
     ) -> None:
         self.memory_store = memory_store
@@ -255,7 +256,7 @@ class ContextCompiler:
         if self.event_provider is None or event_limit <= 0:
             return []
         rows = self.event_provider(cursor) or []
-        return [_mapping(row, "event") for row in list(rows)[:event_limit]]
+        return [_mapping(row, "event") for row in islice(rows, event_limit)]
 
     def _memories(self, agent_id: str, query: str, memory_limit: int) -> List[Dict[str, Any]]:
         if memory_limit <= 0:

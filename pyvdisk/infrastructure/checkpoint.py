@@ -120,8 +120,17 @@ class CheckpointStore:
         with self._lock: return self.data.get(key, default)
     def set(self, key, value):
         with self._lock:
+            missing = object()
+            previous = self.data.get(key, missing)
             self.data[key] = value
-            self.save()
+            try:
+                self.save()
+            except BaseException:
+                if previous is missing:
+                    del self.data[key]
+                else:
+                    self.data[key] = previous
+                raise
     def save(self):
         def _default(value):
             if isinstance(value, (bytes, bytearray, memoryview)):

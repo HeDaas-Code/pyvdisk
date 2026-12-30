@@ -26,12 +26,11 @@ Ownership rules
 from __future__ import annotations
 
 import os
-import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
-from .core.capability import CapabilityRegistry, CapabilitySpec
-from .core.events import EventBus
+from .core.capability import CapabilityRegistry
+from .core.events import EventBus, EventIngestResult, SequenceViolation
 from .core.policy import PolicyEngine
 from .core.records import (
     AgentIdentity,
@@ -47,6 +46,8 @@ from .core.state import CoreState
 from .device.registry import DeviceRegistry
 from .memory.context import CompiledContext, ContextCompiler
 from .memory.store import MemoryStore, ProposalResult
+from .protocol.envelopes import EventEnvelope
+from .protocol.topics import topic_for
 from .runtime.dispatch import CapabilityResolver, Dispatcher, DispatchResult
 from .runtime.tasks import TaskRuntime
 
@@ -58,6 +59,7 @@ __all__ = [
     "TaskService",
     "MemoryService",
     "EventService",
+    "EventSubscription",
     "ContextService",
 ]
 
@@ -154,6 +156,12 @@ class DeviceService:
     def heartbeat(self, device_id: str, now_ns: Optional[int] = None) -> DeviceRecord:
         return self._persist(self._registry.heartbeat(device_id, now_ns))
 
+    def set_capabilities(self, device_id: str, capabilities: Iterable[str]) -> DeviceRecord:
+        """Refresh discovery without changing the device lifecycle."""
+        if isinstance(capabilities, str):
+            raise ValueError("capabilities must be a collection of names")
+        return self._persist(self._registry.set_capabilities(device_id, list(capabilities)))
+
     def find_capability(self, capability: str,
                         lifecycle: Optional[str] = "active") -> List[DeviceRecord]:
         identity = self._state.load_identity()
@@ -187,13 +195,21 @@ class TaskService:
         return provider
 
     def create(self, goal: str, steps: Sequence[Any], *, priority: int = 50,
-               task_id: Optional[str] = None) -> TaskRecord:
+               task_id: Optional[str] = None, checkpoint: Optional[str] = None) -> TaskRecord:
         identity = self._state.load_identity()
         if identity is None:
             raise AgentCoreError("core has no identity; open the core first")
         coerced = [s if isinstance(s, TaskStep) else TaskStep(**s) for s in steps]
         return self._runtime.create_task(identity.agent_id, goal, coerced,
-                                         priority=priority, task_id=task_id)
+                                         priority=priority, task_id=task_id, checkpoint=checkpoint)
+
+    def save_checkpoint(self, task_id: str, checkpoint: str, *, expected_version: int,
+                        status: Optional[str] = None,
+                        append_steps: Sequence[Any] = ()) -> TaskRecord:
+        """Save application state with a validated task transition or graph extension."""
+        return self._runtime.save_checkpoint(
+            task_id, checkpoint, expected_version=expected_version, status=status,
+            append_steps=[s if isinstance(s, TaskStep) else TaskStep(**s) for s in append_steps])
 
     def get(self, task_id: str) -> TaskRecord:
         return self._runtime.get(task_id)
@@ -222,12 +238,15 @@ class TaskService:
                                         idempotency_key=idempotency_key)
 
     def complete_step(self, task_id: str, step_id: str,
-                      output_ref: Optional[str] = None) -> TaskRecord:
-        return self._runtime.complete_step(task_id, step_id, output_ref=output_ref)
+                      output_ref: Optional[str] = None, *, auto_complete: bool = True,
+                      checkpoint: Optional[str] = None) -> TaskRecord:
+        return self._runtime.complete_step(task_id, step_id, output_ref=output_ref,
+                                           auto_complete=auto_complete, checkpoint=checkpoint)
 
     def fail_step(self, task_id: str, step_id: str, error_ref: Optional[str] = None,
-                  retry: bool = True) -> TaskRecord:
-        return self._runtime.fail_step(task_id, step_id, error_ref=error_ref, retry=retry)
+                  retry: bool = True, *, checkpoint: Optional[str] = None) -> TaskRecord:
+        return self._runtime.fail_step(task_id, step_id, error_ref=error_ref,
+                                       retry=retry, checkpoint=checkpoint)
 
     def cancel(self, task_id: str) -> TaskRecord:
         return self._runtime.cancel(task_id)
@@ -250,23 +269,24 @@ class TaskService:
                 "tasks.run needs a transport exposing call(request); "
                 "pass transport=..., open the core with transport=..., "
                 "or use begin_step/complete_step directly")
+        return self._dispatcher(transport).run_until_blocked(task_id)
+
+    def _dispatcher(self, transport: Any) -> Dispatcher:
         def sink(name: str, payload: Dict[str, Any]) -> None:
             self._events.append(
-                "/agent/task/progress", name, payload,
+                topic_for("task_progress"), name, payload,
                 source_node=payload.get("device_id") or "agent.core",
                 task_id=payload.get("task_id"),
                 step_id=payload.get("step_id"),
             )
-        dispatcher = Dispatcher(self._runtime, transport, resolver=self._resolver,
+        return Dispatcher(self._runtime, transport, resolver=self._resolver,
                                 event_sink=sink)
-        return dispatcher.run_until_blocked(task_id)
 
     def resume(self, task_id: str, transport: Any = None) -> DispatchResult:
         transport = self._resolve_transport(transport)
         if transport is None:
             raise AgentCoreError("tasks.resume needs a transport exposing call(request)")
-        dispatcher = Dispatcher(self._runtime, transport, resolver=self._resolver)
-        return dispatcher.resume(task_id)
+        return self._dispatcher(transport).resume(task_id)
 
 
 class MemoryService:
@@ -304,6 +324,16 @@ class MemoryService:
     def supersede(self, old_id: str, new_record: MemoryRecord) -> MemoryRecord:
         return self._store.supersede(old_id, new_record)
 
+    def expire(self, memory_id: str) -> MemoryRecord:
+        """Close one active memory while retaining its historical record."""
+        identity = self._state.load_identity()
+        if identity is None:
+            raise AgentCoreError("core has no identity; open the core first")
+        record = self._store.get(memory_id)
+        if record is None or record.agent_id != identity.agent_id:
+            raise AgentCoreError("unknown memory: {0}".format(memory_id))
+        return self._store.expire(memory_id)
+
     def recall(self, query: str = "", *, limit: int = 10,
                type_: Optional[str] = None) -> List[MemoryRecord]:
         identity = self._state.load_identity()
@@ -318,6 +348,31 @@ class MemoryService:
 
     def get(self, memory_id: str) -> Optional[MemoryRecord]:
         return self._store.get(memory_id)
+
+
+class EventSubscription:
+    """One independent pull cursor. The host controls scheduling and checkpointing."""
+
+    def __init__(self, events: "EventService", topic: str, after_seq: int) -> None:
+        if not isinstance(topic, str) or not topic.strip():
+            raise ValueError("a subscription needs a topic")
+        if type(after_seq) is not int or after_seq < 0:
+            raise ValueError("after_seq must be a non-negative integer")
+        self._events = events
+        self.topic = topic
+        self.cursor = after_seq
+
+    def poll(self, limit: int = 100) -> List[EventEnvelope]:
+        """Read the next contiguous batch. Never silently skip an expired cursor."""
+        if type(limit) is not int or limit <= 0:
+            raise ValueError("limit must be a positive integer")
+        rows = self._events.read(self.topic, after_seq=self.cursor, limit=limit)
+        if (any(e.sequence != self.cursor + i for i, e in enumerate(rows, 1))
+                or (not rows and self._events.last_seq(self.topic) > self.cursor)):
+            raise SequenceViolation("event gap on {0!r} after {1}".format(self.topic, self.cursor))
+        if rows:
+            self.cursor = rows[-1].sequence
+        return rows
 
 
 class EventService:
@@ -335,17 +390,36 @@ class EventService:
             raise AgentCoreError("core is closed")
 
     def append(self, topic: str, type: str, payload: Optional[Dict[str, Any]] = None,
-               *, source_node: str = "agent.core", **ids) -> Any:
+               *, source_node: str = "agent.core", **ids) -> EventEnvelope:
         self._ensure_open()
         identity = self._state.load_identity()
         agent_id = ids.pop("agent_id", None) or (
             identity.agent_id if identity is not None else "agent.core")
         return self._bus.append(topic, type, source_node, agent_id, payload, **ids)
 
+    def ingest(self, event: EventEnvelope, *, device_id: str) -> EventIngestResult:
+        """Durably ingest a device event and advance its source cursor."""
+        self._ensure_open()
+        if not isinstance(event, EventEnvelope):
+            raise AgentCoreError("event must be an EventEnvelope")
+        identity = self._state.load_identity()
+        if identity is not None and event.agent_id != identity.agent_id:
+            raise AgentCoreError("event agent_id does not match Core")
+        return self._bus.ingest(event, device_id)
+
     def read(self, topic: Optional[str] = None, *, after_seq: int = 0,
-             limit: int = 100) -> List[Any]:
+             limit: int = 100) -> List[EventEnvelope]:
         self._ensure_open()
         return self._bus.read(topic, after_seq=after_seq, limit=limit)
+
+    def subscribe(self, topic: str, *, after_seq: int = 0) -> EventSubscription:
+        """Subscribe to a specific topic without starting a thread or listener."""
+        self._ensure_open()
+        return EventSubscription(self, topic, after_seq)
+
+    def topics(self) -> List[str]:
+        self._ensure_open()
+        return self._bus.topics()
 
     def last_seq(self, topic: Optional[str] = None) -> int:
         self._ensure_open()
@@ -412,35 +486,20 @@ class AgentCore:
         self._capabilities = CapabilityRegistry(store)
         self._policy = PolicyEngine()
         self._resolver = CapabilityResolver(default_device=config.default_device)
-        # The compiler takes plain mappings; the CoreState accessors return
-        # record objects, so adapt them here instead of leaking dataclasses in.
-        def _as_mapping(loader):
-            def provide() -> Dict[str, Any]:
-                record = loader()
-                if record is None:
-                    return {}
-                dump = getattr(record, "to_dict", None)
-                return dump() if callable(dump) else dict(record)
-            return provide
-
         self._compiler = ContextCompiler(
             self._memory,
             device_registry=self._registry,
-            identity_provider=_as_mapping(state.load_identity),
-            persona_provider=_as_mapping(state.load_persona),
-            intent_provider=_as_mapping(state.load_intent),
-            event_provider=self._recent_events,
-            policy={"approval": "auto", "max_steps": 100, "allow_write": True},
+            identity_provider=state.load_identity,
+            persona_provider=state.load_persona,
+            intent_provider=state.load_intent,
+            event_provider=self._events.iter_after,
         )
 
         self.devices = DeviceService(state, self._registry)
-        self._event_service = EventService(state, self._events,
-                                           closed_check=lambda: self.closed)
-        self.tasks = TaskService(state, self._runtime, self._resolver,
-                                 self._event_service,
+        self.events = EventService(state, self._events, closed_check=lambda: self.closed)
+        self.tasks = TaskService(state, self._runtime, self._resolver, self.events,
                                  transport_provider=lambda: self._transport)
         self.memory = MemoryService(state, self._memory)
-        self.events = self._event_service
         self.context = ContextService(state, self._compiler)
         self.closed = False
 
@@ -543,6 +602,13 @@ class AgentCore:
     # -- services -------------------------------------------------------------
 
     @property
+    def memory_store(self) -> MemoryStore:
+        """Share the live store with an embedding host without a second cache."""
+        if self.closed:
+            raise AgentCoreError("core is closed")
+        return self._memory
+
+    @property
     def identity(self) -> AgentIdentity:
         identity = self.state.load_identity()
         if identity is None:
@@ -552,6 +618,10 @@ class AgentCore:
     @property
     def persona(self) -> Optional[PersonaState]:
         return self.state.load_persona()
+
+    def update_persona(self, source_event: str, **changes) -> PersonaState:
+        """Persist a validated persona update through the Core facade."""
+        return self.state.update_persona(source_event, **changes)
 
     @property
     def intent(self) -> Optional[IntentState]:
@@ -571,17 +641,6 @@ class AgentCore:
                              priority=priority, task_id=task_id).validate()
         return self.state.save_intent(intent)
 
-    def _recent_events(self, cursor: int = 0) -> List[Dict[str, Any]]:
-        try:
-            events = self._events.read(None, after_seq=cursor, limit=20)
-        except Exception:
-            return []
-        out = []
-        for event in events:
-            dump = getattr(event, "to_dict", None)
-            out.append(dump() if callable(dump) else dict(event))
-        return out
-
     # -- lifecycle ------------------------------------------------------------
 
     def snapshot(self) -> Dict[str, Any]:
@@ -592,21 +651,8 @@ class AgentCore:
             "memory_policy": self.config.memory_policy,
             "default_device": self.config.default_device,
         }
-        data["event_topics"] = self._event_topics()
+        data["event_topics"] = self._events.topics()
         return data
-
-    def _event_topics(self) -> List[str]:
-        """Topics currently holding events, without assuming a public accessor."""
-        for attr in ("topics", "_topics", "_events", "_log"):
-            probe = getattr(self._events, attr, None)
-            if callable(probe):
-                try:
-                    return sorted(probe())
-                except Exception:
-                    continue
-            elif isinstance(probe, dict):
-                return sorted(probe)
-        return []
 
     def close(self) -> None:
         if self.closed:

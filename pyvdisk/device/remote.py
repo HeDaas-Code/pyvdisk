@@ -12,23 +12,13 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable, Deque, Dict, List, Optional
 
+from ..protocol.envelopes import (
+    EnvelopeError, EventEnvelope, RequestEnvelope, ResponseEnvelope, make_event,
+)
 from .transport import Transport, TransportError
-
-try:  # colleague-owned; present in this checkout
-    from ..protocol.envelopes import (
-        EventEnvelope,
-        RequestEnvelope,
-        ResponseEnvelope,
-        make_event,
-    )
-except Exception:  # pragma: no cover - fallback keeps this module importable
-    EventEnvelope = None  # type: ignore[assignment]
-    RequestEnvelope = None  # type: ignore[assignment]
-    ResponseEnvelope = None  # type: ignore[assignment]
-    make_event = None  # type: ignore[assignment]
 
 __all__ = [
     "RemoteDeviceError",
@@ -40,8 +30,6 @@ __all__ = [
 
 #: Pending item kinds.
 PENDING_KINDS = ("request", "observation", "heartbeat", "ack")
-
-_RESPONSE_STATUSES = ("completed", "failed", "cancelled", "rejected")
 
 
 class RemoteDeviceError(RuntimeError):
@@ -144,6 +132,10 @@ class OfflineQueue:
             taken.append(self._items.popleft())
         return taken
 
+    def peek(self) -> Optional[PendingItem]:
+        """Return the oldest item without removing it until delivery succeeds."""
+        return self._items[0] if self._items else None
+
     def peek_all(self) -> List[PendingItem]:
         return list(self._items)
 
@@ -159,42 +151,13 @@ class OfflineQueue:
         )
 
 
-@dataclass
-class LocalResponse:
-    """Minimal stand-in for ``ResponseEnvelope`` when the protocol package is absent.
-
-    Field names line up with ``ResponseEnvelope`` so consumers can read either.
-    """
-
-    request_id: str = ""
-    status: str = "completed"
-    output: Dict[str, Any] = field(default_factory=dict)
-    observations: List[Dict[str, Any]] = field(default_factory=list)
-    artifacts: List[str] = field(default_factory=list)
-    error: Optional[Dict[str, Any]] = None
-    metrics: Dict[str, Any] = field(default_factory=dict)
-    event_seq: int = 0
-    device_id: Optional[str] = None
+class LocalResponse(ResponseEnvelope):
+    """Keep the pre-protocol dictionary shape for callers importing this name."""
 
     def to_dict(self) -> Dict[str, Any]:
-        data: Dict[str, Any] = {
-            "request_id": self.request_id,
-            "status": self.status,
-            "output": dict(self.output),
-            "observations": list(self.observations),
-            "artifacts": list(self.artifacts),
-            "metrics": dict(self.metrics),
-            "event_seq": self.event_seq,
-        }
-        if self.error is not None:
-            data["error"] = dict(self.error)
-        if self.device_id is not None:
-            data["device_id"] = self.device_id
+        data = super().to_dict()
+        data.pop("schema_version", None)
         return data
-
-    @property
-    def ok(self) -> bool:
-        return self.status == "completed"
 
 
 _ENVELOPE_BY_KIND = {
@@ -220,14 +183,12 @@ def _payload_of(envelope: Any) -> Dict[str, Any]:
     )
 
 
-def _kind_of(envelope: Any, payload: Dict[str, Any]) -> str:
-    name = type(envelope).__name__
-    if name.endswith("Request"):
-        return "request"
-    if name.endswith("Response"):
-        return "ack"
-    if name.endswith("Event") or "topic" in payload:
+def _kind_of(payload: Dict[str, Any]) -> str:
+    # Classify the stored representation identically for envelopes and dicts.
+    if "topic" in payload:
         return "observation"
+    if "request_id" in payload and "status" in payload:
+        return "ack"
     return "request"
 
 
@@ -287,7 +248,7 @@ class RemoteDeviceAgent:
                 return True
             except TransportError:
                 self._want_online = False
-        self._enqueue(_kind_of(envelope, payload), payload)
+        self._enqueue(_kind_of(payload), payload)
         return False
 
     def _enqueue(self, kind: str, payload: Dict[str, Any]) -> PendingItem:
@@ -314,37 +275,22 @@ class RemoteDeviceAgent:
                 )
             )
         self._sequence += 1
-        sequence = self._sequence
-        if make_event is not None:
-            envelope: Any = make_event(
-                topic=topic,
-                type="observation",
-                source_node=self.device_id,
-                agent_id=self.agent_id,
-                sequence=sequence,
-                payload=dict(payload),
-                device_id=self.device_id,
-            )
-        else:  # pragma: no cover - only without the protocol package
-            envelope = {
-                "event_id": "",
-                "sequence": sequence,
-                "topic": topic,
-                "type": "observation",
-                "source_node": self.device_id,
-                "agent_id": self.agent_id,
-                "device_id": self.device_id,
-                "payload": dict(payload),
-            }
-        self.submit(envelope)
+        self.submit(make_event(
+            topic=topic,
+            type="observation",
+            source_node=self.device_id,
+            agent_id=self.agent_id,
+            sequence=self._sequence,
+            payload=payload,
+            device_id=self.device_id,
+        ))
 
     def flush(self) -> int:
         """Replay queued items in arrival order. Stops at the first failure."""
         if not self.online:
             return 0
         sent = 0
-        while len(self.queue):
-            pending = self.queue.peek_all()[0]
+        while (pending := self.queue.peek()) is not None:
             try:
                 self.transport.send(self._rebuild(pending))
             except TransportError:
@@ -359,7 +305,8 @@ class RemoteDeviceAgent:
         if cls is not None:
             try:
                 return cls.from_dict(dict(item.payload))
-            except Exception:
+            except EnvelopeError:
+                # submit() also accepts application dictionaries without a schema.
                 pass
         return dict(item.payload)
 
@@ -373,8 +320,8 @@ class RemoteDeviceAgent:
             self._want_online = False
             return None
 
-    def handle(self, request: Any, handlers: Dict[str, Callable]) -> Any:
-        """Run ``handlers[capability]`` and return a response-shaped object."""
+    def handle(self, request: Any, handlers: Dict[str, Callable]) -> ResponseEnvelope:
+        """Run the requested handler and return its protocol response."""
         if isinstance(request, dict):
             payload = request
         else:
@@ -422,33 +369,18 @@ class RemoteDeviceAgent:
         status: str,
         output: Dict[str, Any],
         error: Optional[Dict[str, Any]] = None,
-    ) -> Any:
-        if ResponseEnvelope is not None:
-            try:
-                if status == "completed":
-                    return ResponseEnvelope.ok_response(
-                        request_id=request_id,
-                        output=output,
-                        device_id=self.device_id,
-                        event_seq=self._sequence,
-                    )
-                return ResponseEnvelope.failed_response(
-                    request_id=request_id,
-                    code=error["code"],
-                    message=error["message"],
-                    device_id=self.device_id,
-                    event_seq=self._sequence,
-                )
-            except Exception:
-                pass
-        return LocalResponse(
+    ) -> ResponseEnvelope:
+        # Old callers can pass local dictionaries without a wire request ID.
+        response_type = ResponseEnvelope if request_id else LocalResponse
+        response = response_type(
             request_id=request_id,
-            status=status if status in _RESPONSE_STATUSES else "failed",
+            status=status,
             output=output,
             error=error,
             event_seq=self._sequence,
             device_id=self.device_id,
         )
+        return response.validate() if request_id else response
 
     # -- introspection --------------------------------------------------------
 

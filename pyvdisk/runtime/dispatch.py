@@ -21,12 +21,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Protocol, runtime_checkable
 
-from ..core.records import TASK_TERMINAL, RunAttempt, TaskRecord, TaskStep, new_id
-
-try:  # the envelope family ships with the core; keep a minimal fallback anyway
-    from ..protocol.envelopes import make_request as _make_request
-except Exception:  # pragma: no cover - only on a partial checkout
-    _make_request = None
+from ..core.records import TASK_TERMINAL, RunAttempt, TaskRecord, TaskStep
+from ..protocol.envelopes import RequestEnvelope, make_request
 
 
 __all__ = [
@@ -54,7 +50,6 @@ EVENT_TASK_CANCELLED = "task.cancelled"
 RESULT_STATUSES = ("completed", "running", "failed", "blocked", "cancelled")
 
 _SUCCESS_STATUSES = frozenset(("completed", "succeeded", "ok", "success", "done"))
-_FAILURE_STATUSES = frozenset(("failed", "failure", "error", "rejected", "cancelled", "timeout"))
 
 #: Task states dispatch may lift into ``running`` before starting a step.
 _STARTABLE = ("created", "planned", "waiting")
@@ -86,7 +81,7 @@ class Transport(Protocol):
     ``event_seq``; both attribute access and mapping access are accepted.
     """
 
-    def call(self, request: Any) -> Any:
+    def call(self, request: RequestEnvelope) -> Any:
         ...
 
 
@@ -174,57 +169,6 @@ def _response_output_ref(response: Any) -> Optional[str]:
         if isinstance(ref, str) and ref.strip():
             return ref
     return None
-
-
-def _fallback_request(task: TaskRecord, step: TaskStep, run: RunAttempt,
-                      device_id: Optional[str], idempotency_key: Optional[str]) -> Any:
-    """Minimal stand-in used only when :mod:`pyvdisk.protocol.envelopes` is absent."""
-
-    @dataclass
-    class _Request:
-        request_id: str
-        capability: str
-        agent_id: str
-        device_id: Optional[str]
-        task_id: str
-        step_id: str
-        run_id: str
-        input: Dict[str, Any]
-        idempotency_key: Optional[str]
-        context_version: int = 0
-        deadline_ns: Optional[int] = None
-
-        def to_dict(self) -> Dict[str, Any]:
-            return {
-                "request_id": self.request_id,
-                "capability": self.capability,
-                "agent_id": self.agent_id,
-                "device_id": self.device_id,
-                "task_id": self.task_id,
-                "step_id": self.step_id,
-                "run_id": self.run_id,
-                "input": dict(self.input),
-                "idempotency_key": self.idempotency_key,
-                "context_version": self.context_version,
-                "deadline_ns": self.deadline_ns,
-            }
-
-    deadline_ns = None
-    if isinstance(step.timeout_ms, int) and step.timeout_ms > 0:
-        deadline_ns = time.time_ns() + step.timeout_ms * 1_000_000
-    return _Request(
-        request_id=run.request_id or new_id("req"),
-        capability=step.capability,
-        agent_id=task.agent_id,
-        device_id=device_id,
-        task_id=task.task_id,
-        step_id=step.step_id,
-        run_id=run.run_id,
-        input=dict(step.input or {}),
-        idempotency_key=idempotency_key,
-        context_version=task.version,
-        deadline_ns=deadline_ns,
-    )
 
 
 def _public_status(status: str) -> str:
@@ -333,17 +277,15 @@ class Dispatcher:
         return "{0}:{1}:{2}".format(task_id, step_id, attempt + 1)
 
     def _build_request(self, task: TaskRecord, step: TaskStep, run: RunAttempt,
-                       device_id: Optional[str], idempotency_key: str) -> Any:
-        if _make_request is None:
-            return _fallback_request(task, step, run, device_id, idempotency_key)
+                       device_id: Optional[str], idempotency_key: str) -> RequestEnvelope:
         deadline_ns = None
         if isinstance(step.timeout_ms, int) and step.timeout_ms > 0:
             deadline_ns = time.time_ns() + step.timeout_ms * 1_000_000
         try:
-            return _make_request(
+            return make_request(
                 step.capability,
                 task.agent_id,
-                dict(step.input or {}),
+                step.input,
                 request_id=run.request_id,
                 device_id=device_id,
                 task_id=task.task_id,

@@ -50,6 +50,7 @@ class TCPClientTransport:
         self.max_frame_bytes = max_frame_bytes
         self._session: Optional[SocketSession] = None
         self._call_lock = threading.Lock()
+        self._cursors: Dict[str, int] = {}
 
     @property
     def connected(self) -> bool:
@@ -103,6 +104,50 @@ class TCPClientTransport:
         payload = _as_dict(envelope)
         request_id = payload.get("request_id") or "req-" + uuid.uuid4().hex[:16]
         self._session.send({"type": "request", "request_id": request_id, "request": payload})
+
+    def ingest_event(self, event: Any) -> Dict[str, Any]:
+        """Send one event and wait until the server confirms durable ingest.
+
+        The returned sequence is the Core's sequence for the event topic. A
+        caller may safely retry the same event ID after a disconnect.
+        """
+        self._ensure_connected()
+        payload = _as_dict(event)
+        event_id = payload.get("event_id")
+        if not isinstance(event_id, str) or not event_id:
+            raise SessionError("event must have a non-empty event_id")
+        with self._call_lock:
+            self._session.send({"type": "event", "event_id": event_id, "event": payload})
+            while True:
+                message = self._session.recv()
+                kind = message.get("type")
+                if kind == "heartbeat":
+                    self._session.send({"type": "heartbeat_ack"})
+                    continue
+                if message.get("event_id") != event_id:
+                    raise SessionError("event acknowledgement ID does not match")
+                if kind == "event_nack":
+                    raise SessionError("event ingest was not acknowledged: {0}".format(
+                        message.get("code", "rejected")))
+                if kind != "ack":
+                    raise SessionError("expected event acknowledgement, got {0!r}".format(kind))
+                topic = message.get("topic")
+                sequence = message.get("sequence")
+                cursor = message.get("cursor")
+                if (not isinstance(topic, str) or type(sequence) is not int
+                        or type(cursor) is not int or sequence < 1 or cursor < 1):
+                    raise SessionError("event acknowledgement has no durable cursor")
+                previous = self._cursors.get(topic, 0)
+                if cursor < previous:
+                    raise SessionError("event acknowledgement cursor moved backwards")
+                self._cursors[topic] = cursor
+                return message
+
+    def cursor(self, topic: str) -> int:
+        """Return the last server cursor acknowledged for a topic."""
+        if not isinstance(topic, str) or not topic:
+            raise SessionError("topic must be a non-empty string")
+        return self._cursors.get(topic, 0)
 
     def recv(self, timeout_ms: Optional[int] = None) -> Optional[Any]:
         self._ensure_connected()

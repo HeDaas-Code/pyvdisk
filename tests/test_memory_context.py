@@ -1,7 +1,6 @@
 """``pyvdisk.memory.context`` 的契约测试：编译、版本、兜底与渲染。"""
 from __future__ import annotations
 
-import importlib.util
 from pathlib import Path
 
 import pytest
@@ -13,6 +12,7 @@ from pyvdisk.core.records import (
     MemoryRecord,
     PersonaState,
 )
+from pyvdisk.memory.store import MemoryStore
 from pyvdisk.memory.context import (
     DEFAULT_POLICY,
     PROMPT_SECTIONS,
@@ -26,7 +26,6 @@ DEVICE_ID = "device.desktop.main"
 
 
 # --- 依赖注入替身 ------------------------------------------------------------
-# context.py 只做鸭子类型调用；这里用本地替身，避免依赖同事的文件。
 
 
 class StubRegistry:
@@ -49,54 +48,6 @@ class StubRegistry:
 
     def cursor(self, device_id):
         return int(self._cursors.get(device_id, 0))
-
-
-def _real_store_class():
-    """存在真实 MemoryStore 就用它，否则退化为本地 stub。"""
-    path = Path(__file__).resolve().parents[1] / "pyvdisk" / "memory" / "store.py"
-    if path.is_file():
-        # Import as a package module: the real store uses relative imports.
-        try:
-            from pyvdisk.memory.store import MemoryStore as _Store
-            return _Store
-        except Exception:
-            pass
-        sys.path.insert(0, str(path.parents[2]))
-        try:
-            module = importlib.import_module("pyvdisk.memory.store")
-            return module.MemoryStore
-        except Exception:
-            sys.path.pop(0)
-
-    class StubStore:
-        def __init__(self):
-            self._rows = []
-
-        def commit(self, record):
-            self._rows.append(record)
-            return record
-
-        def list(self, agent_id=None, type_=None, active_only=True):
-            return [r for r in self._rows
-                    if (agent_id is None or r.agent_id == agent_id)
-                    and (type_ is None or r.type == type_)
-                    and (r.active if active_only else True)]
-
-        def recall(self, agent_id, query="", limit=10, type_=None):
-            return self.list(agent_id=agent_id, type_=type_)[:limit]
-
-        def history(self, subject, predicate):
-            return [r for r in self._rows
-                    if r.subject == subject and r.predicate == predicate]
-
-        def stats(self, agent_id=None):
-            rows = self.list(agent_id=agent_id, active_only=False)
-            return {"total": len(rows), "active": sum(1 for r in rows if r.active)}
-
-    return StubStore
-
-
-MemoryStore = _real_store_class()
 
 
 def _memory(index: int, agent_id: str = RUNNING_AGENT, type_: str = "semantic") -> MemoryRecord:
@@ -207,6 +158,18 @@ def test_identity_provider_absent_falls_back_to_agent_id():
     compiler = ContextCompiler(_store_with(0), event_provider=_events)
     context = compiler.compile(RUNNING_AGENT)
     assert context.identity == {"agent_id": RUNNING_AGENT}
+
+
+def test_event_limit_stops_consuming_the_provider():
+    def events(cursor):
+        assert cursor == 3
+        yield {"sequence": 4}
+        yield {"sequence": 5}
+        pytest.fail("compiler read beyond the requested event window")
+
+    compiler = _compiler(event_provider=events)
+    context = compiler.compile(RUNNING_AGENT, device_id=DEVICE_ID, event_limit=2)
+    assert context.recent_events == [{"sequence": 4}, {"sequence": 5}]
 
 
 # --- 缺省兜底 ----------------------------------------------------------------

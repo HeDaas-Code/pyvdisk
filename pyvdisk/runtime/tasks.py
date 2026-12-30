@@ -56,6 +56,12 @@ def _now_ns() -> int:
     return time.time_ns()
 
 
+def _check_checkpoint(value: str) -> str:
+    if not isinstance(value, str):
+        raise TaskRuntimeError("checkpoint must be a string")
+    return value
+
+
 def _copy_run(run: RunAttempt) -> RunAttempt:
     return RunAttempt.from_dict(run.to_dict())
 
@@ -254,6 +260,8 @@ class TaskRuntime:
         steps: List[TaskStep],
         priority: int = 50,
         task_id: Optional[str] = None,
+        *,
+        checkpoint: Optional[str] = None,
     ) -> TaskRecord:
         """Create a ``created`` task and persist it.
 
@@ -277,6 +285,7 @@ class TaskRuntime:
             steps=copied_steps,
             priority=priority,
             source_event="task.create",
+            checkpoint=None if checkpoint is None else _check_checkpoint(checkpoint),
         )
         try:
             task.validate()
@@ -310,7 +319,53 @@ class TaskRuntime:
     def cancel(self, task_id: str) -> TaskRecord:
         task = self._require_task(task_id)
         cancelled = self._transition(task, "cancelled", "task.cancel")
+        for step in cancelled.steps:
+            if step.status == "running":
+                run = self._require_run(step)
+                self.store.save_run(self._save_run_with(
+                    run, status="cancelled", finished_at_ns=_now_ns()))
+                step.status = "cancelled"
         return self.store.save_task(cancelled)
+
+    def save_checkpoint(
+        self, task_id: str, checkpoint: str, *, expected_version: int,
+        status: Optional[str] = None, append_steps: Optional[List[TaskStep]] = None,
+    ) -> TaskRecord:
+        """Persist host progress and optional new graph nodes in one task write.
+
+        The host owns the opaque checkpoint format. Never replace existing
+        steps, accept pre-completed work or reopen a terminal task here.
+        """
+        task = self._require_task(task_id)
+        if task.version != expected_version:
+            raise TaskRuntimeError("stale task version")
+        if task.status not in ("running", "waiting"):
+            raise TaskRuntimeError("checkpoint requires a running or waiting task")
+        target = status if status is not None else task.status
+        if target not in ("running", "waiting", "completed", "failed"):
+            raise TaskRuntimeError("invalid checkpoint status")
+        if target == task.status:
+            work = task.copy()
+            work.version += 1
+            work.updated_at_ns = _now_ns()
+        else:
+            work = self._transition(task, target, "task.checkpoint")
+        work.checkpoint = _check_checkpoint(checkpoint)
+        for item in append_steps or ():
+            step = _coerce_step(item)
+            if (target != "running" or step.status != "pending" or step.attempts
+                    or step.output_ref is not None or step.run_id is not None):
+                raise TaskRuntimeError("can only append fresh pending steps to a running task")
+            work.steps.append(step)
+        if target == "completed" and any(s.status not in _DONE_STEP_STATES for s in work.steps):
+            raise TaskRuntimeError("cannot complete a task with unfinished steps")
+        if target == "failed" and any(s.status == "running" for s in work.steps):
+            raise TaskRuntimeError("fail the running step first")
+        try:
+            work.validate()
+        except SchemaError as exc:
+            raise TaskRuntimeError("invalid checkpoint graph: {0}".format(exc)) from exc
+        return self.store.save_task(work)
 
     # -- steps and runs ------------------------------------------------------
     def ready_steps(self, task_id: str) -> List[TaskStep]:
@@ -385,10 +440,13 @@ class TaskRuntime:
         task_id: str,
         step_id: str,
         output_ref: Optional[str] = None,
+        *,
+        auto_complete: bool = True,
+        checkpoint: Optional[str] = None,
     ) -> TaskRecord:
-        """Mark a running step succeeded; complete the task when all are done."""
+        """Settle one step with optional evidence, optionally leaving the graph open."""
         task = self._require_task(task_id)
-        if task.status != "running":
+        if task.status != "running" and not (task.status == "waiting" and not auto_complete):
             raise TaskRuntimeError(
                 "task {0!r} is {1}, expected running".format(task_id, task.status))
         step = self._require_step(task, step_id)
@@ -405,7 +463,9 @@ class TaskRuntime:
             step, status="succeeded", output_ref=output_ref)
         new_task = self._with_step(task, new_step)
 
-        if all(item.status in _DONE_STEP_STATES for item in new_task.steps):
+        if checkpoint is not None:
+            new_task.checkpoint = _check_checkpoint(checkpoint)
+        if auto_complete and all(item.status in _DONE_STEP_STATES for item in new_task.steps):
             new_task = self._transition(new_task, "completed", "task.auto_complete")
 
         self.store.save_run(finished)
@@ -417,10 +477,12 @@ class TaskRuntime:
         step_id: str,
         error_ref: Optional[str] = None,
         retry: bool = True,
+        *,
+        checkpoint: Optional[str] = None,
     ) -> TaskRecord:
         """Mark a running step failed, retrying it or failing the whole task."""
         task = self._require_task(task_id)
-        if task.status != "running":
+        if task.status != "running" and not (task.status == "waiting" and not retry):
             raise TaskRuntimeError(
                 "task {0!r} is {1}, expected running".format(task_id, task.status))
         step = self._require_step(task, step_id)
@@ -443,6 +505,8 @@ class TaskRuntime:
             new_task = self._with_step(task, new_step)
             new_task = self._transition(new_task, "failed", "task.step_failed")
 
+        if checkpoint is not None:
+            new_task.checkpoint = _check_checkpoint(checkpoint)
         self.store.save_run(finished)
         return self.store.save_task(new_task)
 

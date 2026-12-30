@@ -20,7 +20,7 @@ from pyvdisk.device.transport import (
     LoopbackTransport,
     TransportError,
 )
-from pyvdisk.protocol.envelopes import EventEnvelope, RequestEnvelope
+from pyvdisk.protocol.envelopes import EventEnvelope, RequestEnvelope, ResponseEnvelope
 
 
 class FailingTransport:
@@ -185,6 +185,21 @@ class RemoteDeviceAgentOnlineTests(unittest.TestCase):
         self.assertEqual(len(agent.queue), 1)
         self.assertEqual(agent.queue.peek_all()[0].kind, "request")
         self.assertFalse(agent.online)
+
+    def test_offline_responses_replay_as_responses_including_serialized_errors(self):
+        client, server = LoopbackTransport().pair()
+        agent = make_agent(client)
+        ok = agent.handle(make_request("r1"), {"fs.read": lambda req: req.input})
+        failed = agent.handle(make_request("r2"), {})
+        agent.submit(ok)
+        agent.submit(failed.to_dict())
+        self.assertEqual([row.kind for row in agent.queue.peek_all()], ["ack", "ack"])
+        agent.connect()
+        self.assertEqual(agent.flush(), 2)
+        for expected in (ok, failed):
+            replayed = server.recv()
+            self.assertIsInstance(replayed, ResponseEnvelope)
+            self.assertEqual(replayed, expected)
 
     def test_flush_replays_in_arrival_order_after_reconnect(self):
         client, server = LoopbackTransport().pair()

@@ -43,6 +43,7 @@ class TCPServer:
         port: int = 0,
         *,
         request_handler: Optional[RequestHandler] = None,
+        event_ingest_handler: Optional[Callable[[Dict[str, Any], "SessionContext"], Any]] = None,
         credentials: Optional[CredentialStore] = None,
         protocol_version: str = PROTOCOL_VERSION,
         max_frame_bytes: int = 1 << 20,
@@ -59,6 +60,7 @@ class TCPServer:
         self.host = host
         self.port = port
         self.request_handler = request_handler or self._default_handler
+        self.event_ingest_handler = event_ingest_handler
         self.credentials = credentials
         self.protocol_version = protocol_version
         self.max_frame_bytes = max_frame_bytes
@@ -198,7 +200,24 @@ class TCPServer:
                         session.send({"type": "heartbeat_ack"})
                         continue
                     if kind == "event":
-                        session.send({"type": "ack", "event_id": message.get("event_id")})
+                        try:
+                            if self.event_ingest_handler is None:
+                                raise SessionError("event ingest is not configured")
+                            acknowledgement = self.event_ingest_handler(message, context)
+                            if not isinstance(acknowledgement, dict):
+                                raise SessionError("event ingest returned an invalid acknowledgement")
+                            session.send({"type": "ack", **acknowledgement})
+                        except Exception as exc:
+                            nack = {"type": "event_nack", "event_id": message.get("event_id"),
+                                    "code": "persistence_failed"}
+                            if hasattr(exc, "expected") and hasattr(exc, "cursor"):
+                                nack.update({
+                                    "code": "gap",
+                                    "topic": getattr(exc, "topic", ""),
+                                    "expected_sequence": exc.expected,
+                                    "cursor": exc.cursor,
+                                })
+                            session.send(nack)
                         continue
                     if kind != "request":
                         session.send({"type": "error", "code": "bad_message", "message": "expected request"})
@@ -289,4 +308,21 @@ class CoreTCPServer(TCPServer):
 
         self.core = core
         self.router = CoreRouter(core)
-        super().__init__(host, port, request_handler=self.router.handle, **kwargs)
+        super().__init__(host, port, request_handler=self.router.handle,
+                         event_ingest_handler=self._ingest_event, **kwargs)
+
+    def _ingest_event(self, message: Dict[str, Any], context: SessionContext) -> Dict[str, Any]:
+        """Persist a validated device event before acknowledging its Core cursor."""
+        from ...protocol.envelopes import EventEnvelope
+
+        raw = message.get("event")
+        event = EventEnvelope.from_dict(raw)
+        if message.get("event_id") != event.event_id:
+            raise SessionError("event_id does not match event envelope")
+        if event.agent_id != context.agent_id or event.device_id not in (None, context.device_id):
+            raise SessionError("event identity does not match authenticated session")
+        result = self.core.events.ingest(event, device_id=context.device_id)
+        if result.local_sequence < 1:
+            raise SessionError("source sequence already belongs to another event")
+        return {"event_id": event.event_id, "topic": event.topic,
+                "sequence": result.local_sequence, "cursor": result.cursor}

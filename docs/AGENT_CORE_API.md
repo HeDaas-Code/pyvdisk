@@ -1458,10 +1458,13 @@ print("输入合法:", caps.validate_input("file.read", {"path": "/tmp/a.md"}))
 print("输入非法:", caps.validate_input("file.read", {"path": ""}))
 print("设备列表:", caps.devices_for("file.read"), caps.stats())
 
-# 进程内身体：请求 → 响应
-response = body.handle({"request_id": "req-1", "capability": "file.read",
-                        "payload": {"path": "/home/desktop/report.md"}})
-print("handle:", response.status, response.output["chars"], response.event_seq)
+# 进程内派发使用和任务调度器相同的协议
+from pyvdisk.protocol.envelopes import make_request, ResponseEnvelope
+
+request = make_request("file.read", agent.agent_id, {"path": "/home/desktop/report.md"},
+                       request_id="req-1", device_id=body.device_id)
+response = body.call(request)
+print("call:", response.status, response.output["chars"], response.event_seq)
 print("未注册能力:", body.handle({"request_id": "req-2",
                                  "capability": "nope"}).status)
 
@@ -1471,9 +1474,7 @@ frame = FramedJSONCodec.encode(response.to_dict())
 client.send(frame)
 print("两端一致:", server.recv() == frame,
       "解码:", FramedJSONCodec.decode(frame)[0]["status"])
-print("envelope 字段对齐:", sorted(response.to_dict()) == sorted(
-    ["request_id", "status", "output", "observations", "artifacts", "error",
-     "metrics", "event_seq", "device_id"]))
+print("响应往返一致:", ResponseEnvelope.unwire(response.wire()) == response)
 ```
 
 输出：
@@ -1493,10 +1494,10 @@ ERR: illegal device transition active -> active
 输入合法: []
 输入非法: ['$.path: shorter than minLength 1']
 设备列表: ['device.desktop.main'] {'total': 1, 'devices': 1, 'health_counts': {'healthy': 1, 'degraded': 0, 'offline': 0}}
-handle: completed 1200 1
+call: completed 1200 1
 未注册能力: rejected
 两端一致: True 解码: completed
-envelope 字段对齐: True
+响应往返一致: True
 ```
 
 ### 8.4 断线与补传
@@ -1512,7 +1513,9 @@ envelope 字段对齐: True
 | `poll()` / `handle(request, handlers)` | 取一条入站消息 / 执行处理器并返回 `ResponseEnvelope` 形态 |
 | `status()` | `device_id`、`online`、`queue`、`queue_dropped`、`sequence`、`capabilities` |
 
-离线队列上限 `1024` 条；超出丢最旧并累加 `dropped`。
+离线队列默认上限为 `1024` 条，超出后移除最旧项并累加 `dropped`。
+`ResponseEnvelope` 和对应的字典都以 `ack` 类型入队，补发时恢复为响应对象。
+这里的 `ack` 是队列分类，网络端的持久化确认和断点续传仍在开发中。
 
 ---
 
@@ -1762,7 +1765,7 @@ except ContextError as exc:
 - language: zh-CN
 - planning_style: structured
 - schema_version: 1
-- source_event: 
+- source_event:
 - style: direct
 - updated_at_ns: 1700000000000000000
 - values: accuracy
@@ -1775,7 +1778,7 @@ except ContextError as exc:
 - intent_id: intent-001
 - priority: 80
 - schema_version: 1
-- source_event: 
+- source_event:
 - status: active
 - task_id: null
 - updated_at_ns: 1700000000000000000
@@ -1845,7 +1848,7 @@ True True True True True
 | `MemoryError` | `memory.store` | `RuntimeError` | 未知 `memory_id`、策略拒绝写入、同一 `memory_id` 版本回退、`supersede` 使用已存在的 `memory_id`、取代已取代的记录、后端数据损坏、`memory_id` 与键不一致 | `unknown memory mem-absent`、`cannot move from version 1 back to 0` |
 | `EventError` | `core.events` | `RuntimeError` | `topic`/`type`/`agent_id` 为空、`capacity < 1`、后端不是 topic map、后端缺少 `set`、`replay` 未给 handler | `topic must be a non-empty string` |
 | `DispatchError` | `runtime.dispatch` | `RuntimeError` | 未知 `task_id`/`step_id`、`runtime` 或 `transport` 缺失、`transport.call()` 抛异常（被包成 `transport_error`）、`max_steps` 非法或超预算、`resume()` 遇到不可恢复状态、`cancel()` 遇到已完成任务 | `task '...' is already completed` |
-| `SequenceViolation` | `core.events` | `EventError` | 后端恢复时某 topic 的序号非严格递增；或新序号会复用已被截断的水位以下的值 | `topic '/agent/events' restored with non-increasing sequences: [2, 1]` |
+| `SequenceViolation` | `core.events` | `EventError` | 恢复时某主题的序号小于 1 或没有严格递增 | `topic '/agent/events' restored sequence 1 after 2` |
 
 同族但不在上表的异常（按模块导入，名字可能与其他模块撞名）：
 

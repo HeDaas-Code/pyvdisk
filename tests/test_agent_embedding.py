@@ -10,6 +10,8 @@ import unittest
 
 from pyvdisk.agent import AgentCore, AgentCoreConfig, AgentCoreError
 from pyvdisk.core.records import TaskStep
+from pyvdisk.device.local import CapabilitySpec, LocalDeviceAgent
+from pyvdisk.protocol.envelopes import EventEnvelope
 
 
 class _Response:
@@ -123,6 +125,50 @@ class EmbeddedCoreTests(unittest.TestCase):
             self.assertEqual(len(transport.requests), 1)
             self.assertEqual(transport.requests[0].capability, "file.read")
 
+    def test_local_device_runs_task_and_reopens_with_output_and_events(self):
+        calls = []
+
+        def remember(args):
+            calls.append(args)
+            return {"output_ref": args["path"]}
+
+        with self.open_core() as core:
+            device = LocalDeviceAgent("desktop", core.identity.agent_id,
+                                      [CapabilitySpec("note.ref", remember)])
+            task = core.tasks.create("remember the note", [
+                {"step_id": "note", "capability": "note.ref", "target_device": "desktop",
+                 "input": {"path": "/notes/one.md"}},
+            ])
+            result = core.tasks.run(task.task_id, transport=device)
+            self.assertEqual(result.status, "completed")
+            self.assertEqual(calls, [{"path": "/notes/one.md"}])
+
+        with self.open_core() as core:
+            saved = core.tasks.get(task.task_id)
+            self.assertEqual(saved.step("note").output_ref, "/notes/one.md")
+            events = core.events.read("/agent/task/progress")
+            self.assertEqual([e.type for e in events],
+                             ["step.started", "step.completed", "task.completed"])
+            self.assertTrue(all(isinstance(e, EventEnvelope) and e.task_id == task.task_id
+                                for e in events))
+            self.assertTrue(core.events.verify())
+
+    def test_resume_shares_run_progress_topic_and_uses_updated_device(self):
+        with self.open_core() as core:
+            core.devices.register("desktop", activate=True)
+            core.devices.set_capabilities("desktop", ["file.read"])
+            self.assertEqual([d.device_id for d in core.devices.find_capability("file.read")], ["desktop"])
+            task = core.tasks.create("resume", [{
+                "step_id": "read", "capability": "file.read", "target_device": "desktop",
+            }])
+            core.tasks.plan(task.task_id)
+            core.tasks.start(task.task_id)
+            observer = core.events.subscribe("/agent/task/progress")
+            result = core.tasks.resume(task.task_id, transport=_Transport({"file.read": {"chars": 2}}))
+            self.assertEqual(result.status, "completed")
+            self.assertEqual([e.type for e in observer.poll()],
+                             ["step.started", "step.completed", "task.completed"])
+
     def test_tasks_run_without_transport_explains_itself(self):
         with self.open_core() as core:
             task = core.tasks.create("no-op", [{"step_id": "s1", "capability": "x"}])
@@ -138,6 +184,17 @@ class EmbeddedCoreTests(unittest.TestCase):
                              [record.memory_id])
             self.assertEqual(len(core.memory.list()), 1)
 
+    def test_host_and_core_share_one_live_memory_store(self):
+        with self.open_core() as core:
+            record = core.memory.remember("item", "color", "blue")
+            store = core.memory_store
+            self.assertEqual(store.get(record.memory_id), record)
+            store.expire(record.memory_id)
+            self.assertEqual(core.memory.recall("blue"), [])
+            self.assertEqual(core.context.compile(query="blue").memories, [])
+        with self.assertRaises(AgentCoreError):
+            _ = core.memory_store
+
     def test_events_append_and_verify(self):
         with self.open_core() as core:
             first = core.events.append("/agent/events", "core.started", {"v": 1})
@@ -145,6 +202,14 @@ class EmbeddedCoreTests(unittest.TestCase):
             self.assertLess(getattr(first, "sequence", 0), getattr(second, "sequence", 0))
             self.assertTrue(core.events.verify("/agent/events"))
             self.assertEqual(core.events.count("/agent/events"), 2)
+
+    def test_context_respects_event_limit_above_twenty(self):
+        with self.open_core() as core:
+            for i in range(23):
+                core.events.append("progress", "step", {"index": i})
+            ctx = core.context.compile(event_limit=22)
+            self.assertEqual([e["payload"]["index"] for e in ctx.recent_events], list(range(22)))
+            self.assertEqual(core.snapshot()["event_topics"], ["progress"])
 
     def test_context_compiles_for_device_and_task(self):
         with self.open_core() as core:

@@ -23,7 +23,7 @@ Loom（代码入口 `pyvdisk.agent`）是一个**可被宿主 Python 应用安�
 | 五个服务门面 `devices` `tasks` `memory` `events` `context` | 已实现 | `agent.py:396-401` |
 | DataDisk 持久化与 close/reopen 恢复 | 已实现 | `tests/test_agent_embedding.py:162-181` |
 | 借用调用者 disk 不被关闭 | 已实现 | `tests/test_agent_embedding.py:183-195` |
-| `tasks.run(transport=...)` 本地派发 | 已实现（进程内 transport） | `agent.py:228-247`、`tests/test_agent_embedding.py:111-124` |
+| `tasks.run(transport=...)` 本地派发 | 可直接传入 `LocalDeviceAgent` | `tests/test_agent_embedding.py`、`tests/test_e2e_cross_device.py` |
 | `core.capabilities`（`CapabilityRegistry`）与 `core.policy`（`PolicyEngine`） | 已实现，但**不在** `__all__` | `agent.py:488-494` |
 | `open(data_disk=...)` 关键字 | 历史规划写法，当前不支持 | 当前入口使用 `path=`、`disk=` 或 `backend=` |
 | Core Host / TCP / HTTP / WebSocket adapter | 尚未实现 | `LOOM_DEVELOPMENT_PLAN.md:156-188` |
@@ -208,6 +208,7 @@ finally:
 | `closed` | `bool` | 见 4.3 |
 | `identity` | `AgentIdentity`（property） | 无 identity 时抛 `AgentCoreError("core has no identity")` |
 | `persona` | `Optional[PersonaState]`（property） | 可为 `None` |
+| `update_persona` | `(source_event: str, **changes) -> PersonaState` | 更新并校验人格状态，版本递增 |
 | `intent` | `Optional[IntentState]`（property） | 可为 `None` |
 | `capabilities` | `CapabilityRegistry`（property） | `register(spec, device_id)` / `get(name, device_id=None)` / `list(prefix="", device_id=None, health=None)` / `search(query, device_id=None, limit=10, min_score=0.1)` / `unregister(name, device_id)` / `set_health(name, device_id, health)` / `validate_input(name, payload, device_id=None)` / `devices_for(name)` / `stats()` |
 | `policy` | `PolicyEngine`（property） | 打开时可用 `policy=` 注入替换 |
@@ -232,6 +233,7 @@ def deactivate(self, device_id: str) -> DeviceRecord
 def degrade(self, device_id: str) -> DeviceRecord
 def recover(self, device_id: str) -> DeviceRecord
 def heartbeat(self, device_id: str, now_ns: Optional[int] = None) -> DeviceRecord
+def set_capabilities(self, device_id: str, capabilities: Iterable[str]) -> DeviceRecord
 def find_capability(self, capability: str,
                     lifecycle: Optional[str] = "active") -> List[DeviceRecord]
 ```
@@ -269,7 +271,9 @@ assert record.lifecycle == "active"
 
 ```python
 def create(self, goal: str, steps: Sequence[Any], *, priority: int = 50,
-           task_id: Optional[str] = None) -> TaskRecord
+           task_id: Optional[str] = None, checkpoint: Optional[str] = None) -> TaskRecord
+def save_checkpoint(self, task_id: str, checkpoint: str, *, expected_version: int,
+                    status: Optional[str] = None, append_steps: Sequence[Any] = ()) -> TaskRecord
 
 def get(self, task_id: str) -> TaskRecord
 def list(self, status: Optional[str] = None) -> List[TaskRecord]
@@ -279,9 +283,10 @@ def ready_steps(self, task_id: str) -> List[TaskStep]
 def begin_step(self, task_id: str, step_id: str, *,
                idempotency_key: Optional[str] = None) -> RunAttempt
 def complete_step(self, task_id: str, step_id: str,
-                  output_ref: Optional[str] = None) -> TaskRecord
+                  output_ref: Optional[str] = None, *, auto_complete: bool = True,
+                  checkpoint: Optional[str] = None) -> TaskRecord
 def fail_step(self, task_id: str, step_id: str, error_ref: Optional[str] = None,
-              retry: bool = True) -> TaskRecord
+              retry: bool = True, *, checkpoint: Optional[str] = None) -> TaskRecord
 def cancel(self, task_id: str) -> TaskRecord
 def recover(self, task_id: str) -> TaskRecord
 def snapshot(self, task_id: str) -> Dict[str, Any]
@@ -298,7 +303,8 @@ def resume(self, task_id: str, transport: Any = None) -> DispatchResult
 | `start` | `task_id` | `TaskRecord`（`planned` → `running`） | `TaskRuntimeError` |
 | `ready_steps` | `task_id` | 依赖全部 `succeeded`/`skipped` 且自身 `pending`/`ready` 的步骤 | `TaskRuntimeError` |
 | `begin_step` | `task_id`、`step_id`；`idempotency_key` 相同则复用已有 run | `RunAttempt`，新 run `status="running"` | `TaskRuntimeError`（步骤不 ready / 未知步骤） |
-| `complete_step` | `task_id`、`step_id`、`output_ref` | `TaskRecord`（全步完成时 `status="completed"`） | `TaskRuntimeError` |
+| `save_checkpoint` | 宿主格式的字符串、当前版本、可选状态与新增步骤 | `TaskRecord`，版本递增 | `TaskRuntimeError`（过期版本、非法步骤或状态） |
+| `complete_step` | `task_id`、`step_id`、`output_ref`、`auto_complete`、`checkpoint` | `TaskRecord`（默认全步完成时自动结案） | `TaskRuntimeError` |
 | `fail_step` | `task_id`、`step_id`、`error_ref`、`retry` | `TaskRecord`（可能 `failed`，可 `recovering`） | `TaskRuntimeError` |
 | `cancel` | `task_id` | `TaskRecord`（`status="cancelled"`） | `TaskRuntimeError`（终态） |
 | `recover` | `task_id` | `TaskRecord`（`recovering` 进入恢复） | `TaskRuntimeError` |
@@ -306,10 +312,37 @@ def resume(self, task_id: str, transport: Any = None) -> DispatchResult
 | `run` | `task_id` + `transport` | `DispatchResult` | `AgentCoreError`（`transport is None`）；`DispatchError`（派生自派发层，见下） |
 | `resume` | `task_id` + `transport` | `DispatchResult` | `AgentCoreError`（`transport is None`）；`DispatchError` |
 
-`run` 的 `transport` 契约：任何暴露 `call(request)` 的对象（`pyvdisk.runtime.dispatch.Transport` 协议）。
-`request` 至少可读 `request_id`、`capability`、`agent_id`、`device_id`、`task_id`、`step_id`、`run_id`、
-`input`、`idempotency_key`；`response` 至少可读 `ok` / `status` / `output` / `artifacts` / `error` / `event_seq`，
-属性访问与 mapping 访问都接受。
+宿主动态规划时，可在 `create` 中传入初始的 `checkpoint` 字符串。执行 `plan`、`start` 和 `begin_step` 后，用 `complete_step(auto_complete=False, checkpoint=...)` 将结果和步骤状态保存到同一任务记录。此时任务保持开放，宿主可用 `save_checkpoint` 追加全新的 pending 步骤，或在全部步骤完成后显式提交 `status="completed"`。每次使用最近返回的任务版本作为 `expected_version`。同一镜像仍应由一个写入进程管理。
+
+暂停时提交 `status="waiting"`，已启动步骤可用 `auto_complete=False` 收尾，失败时可用 `fail_step(retry=False, checkpoint=...)` 记录失败。通过 `status="running"` 恢复调度。执行尝试与任务是独立记录，未落盘的外部操作仍需宿主提供幂等保证。
+
+`run` 接受实现了 `call(request)` 的对象。调度器传入 `pyvdisk.protocol.envelopes.RequestEnvelope`，
+步骤参数放在 `request.input`。建议返回 `ResponseEnvelope`，也支持用属性或字典字段提供
+`ok` / `status` / `output` / `artifacts` / `error` / `event_seq` 的已有 transport。
+
+进程内执行时，可以直接把本地设备交给调度器。
+
+```python
+from pyvdisk.agent import AgentCore
+from pyvdisk.agent_backends import InMemoryBackend
+from pyvdisk.device.local import CapabilitySpec, LocalDeviceAgent
+
+with AgentCore.open(backend=InMemoryBackend()) as core:
+    device = LocalDeviceAgent("desktop", core.identity.agent_id, [
+        CapabilitySpec("note.ref", lambda args: {"output_ref": args["path"]}),
+    ])
+    task = core.tasks.create("记录笔记位置", [
+        {"step_id": "note", "capability": "note.ref", "target_device": "desktop",
+         "input": {"path": "/notes/one.md"}},
+    ])
+    result = core.tasks.run(task.task_id, transport=device)
+    assert result.status == "completed"
+    assert core.tasks.get(task.task_id).step("note").output_ref == "/notes/one.md"
+```
+
+`LocalDeviceAgent.call` 调用处理器前会校验请求格式、Agent 身份、指定的目标设备和截止时间。
+宿主仍负责授权、审批及外部操作的幂等性。旧版 `handle` 保留 `LocalResponse` 返回格式，
+请求缺少 `input` 时才读取 `payload`。
 
 `DispatchResult` 字段：`task_id`、`status`、`steps_executed`、`last_error`、`runs`。
 `status` 取值域：`completed` `running` `failed` `blocked` `cancelled`。
@@ -319,6 +352,11 @@ def resume(self, task_id: str, transport: Any = None) -> DispatchResult
 
 ### 5.3 `core.memory` — `MemoryService`
 
+宿主组件需要直接使用 `MemoryStore` 时，可从只读属性 `core.memory_store` 借用当前实例。
+它与 `core.memory` 和 `core.context` 共用一份可写的记忆集合。每次持久化都会写回整份集合，
+因此同一后端键只应由一个实例维护。宿主应在 Core 关闭时停止使用借出的引用。
+关闭后再次访问该属性会抛出 `AgentCoreError`。
+
 ```python
 def remember(self, subject: str, predicate: str, object_: str, content: str = "",
              *, type_: str = "semantic", source_event: str = "",
@@ -327,6 +365,7 @@ def remember(self, subject: str, predicate: str, object_: str, content: str = ""
 
 def propose(self, record: MemoryRecord) -> ProposalResult
 def supersede(self, old_id: str, new_record: MemoryRecord) -> MemoryRecord
+def expire(self, memory_id: str) -> MemoryRecord
 def recall(self, query: str = "", *, limit: int = 10,
            type_: Optional[str] = None) -> List[MemoryRecord]
 def list(self, *, active_only: bool = True,
@@ -339,6 +378,7 @@ def get(self, memory_id: str) -> Optional[MemoryRecord]
 | `remember` | `content` 为空时自动拼 `"{subject} {predicate} {object_}"`；`memory_id` 留空自动 `mem-<16 hex>`；`agent_id` 取当前 identity | `MemoryRecord`（已落盘的副本） | `AgentCoreError`（无 identity）；`SchemaError`（`type` 不在 `MEMORY_TYPES`、`predicate` 空、`confidence` 越界）；`MemoryError`（策略拒绝） |
 | `propose` | 只演算不写入 | `ProposalResult(status, record, conflicts, superseded_ids)`；`status` ∈ `accepted` `rejected` `coexisted` `superseded` | `SchemaError` |
 | `supersede` | 显式取代：旧记录被关闭（`superseded_by` + `valid_to_ns`），新记录 `version = old.version + 1` | 新 `MemoryRecord` | `MemoryError`（未知 id、已被取代、`memory_id` 已存在）；`SchemaError` |
+| `expire` | 关闭一条记忆并保留历史记录，之后不再出现在默认 active 列表或上下文中 | `MemoryRecord` | `AgentCoreError`（记忆不属于当前 Agent）；`MemoryError`（未知 id） |
 | `recall` | 关键词召回，active 记忆按命中次数排序；`limit <= 0` 返回 `[]` | `List[MemoryRecord]` | 无 |
 | `list` | 默认只列 active | `List[MemoryRecord]`，按 `valid_from_ns` 倒序 | 无 |
 | `get` | 按 id 取值 | `Optional[MemoryRecord]` | 无 |
@@ -351,10 +391,12 @@ def get(self, memory_id: str) -> Optional[MemoryRecord]
 
 ```python
 def append(self, topic: str, type: str, payload: Optional[Dict[str, Any]] = None,
-           *, source_node: str = "agent.core", **ids) -> Any
+           *, source_node: str = "agent.core", **ids) -> EventEnvelope
 
 def read(self, topic: Optional[str] = None, *, after_seq: int = 0,
-         limit: int = 100) -> List[Any]
+         limit: int = 100) -> List[EventEnvelope]
+def subscribe(self, topic: str, *, after_seq: int = 0) -> EventSubscription
+def topics(self) -> List[str]
 def last_seq(self, topic: Optional[str] = None) -> int
 def verify(self, topic: Optional[str] = None) -> bool
 def count(self, topic: Optional[str] = None) -> int
@@ -363,12 +405,31 @@ def count(self, topic: Optional[str] = None) -> int
 | 方法 | 说明 | 返回 | 异常 |
 |---|---|---|---|
 | `append` | `**ids` 可传 `device_id` / `task_id` / `step_id` / `causation_id` / `event_id` / `agent_id`；`agent_id` 缺省取当前 identity，再缺省 `"agent.core"` | 事件对象（`.sequence` / `.event_id` / `.to_dict()`） | `EventError`（`topic` / `type` / `agent_id` 为空）；`SequenceViolation`（序号回退） |
-| `read` | `topic=None` 读全量日志；`after_seq` 为排他下界 | `List[Any]` | 无 |
+| `read` | 省略主题时读取所有主题。每个主题只返回序号大于 `after_seq` 的事件 | `List[EventEnvelope]` | 无 |
+| `subscribe` | 建立独立的单主题游标，按需拉取 | `EventSubscription` | `ValueError`（空主题、负序号或非整数） |
+| `topics` | 已知主题按名称排序 | `List[str]` | 无 |
 | `last_seq` | `topic=None` 取全局最大序号 | `int` | 无 |
 | `verify` | 检查每个主题序号连续、无重复 `event_id` | `bool` | 无 |
 | `count` | 事件条数 | `int` | 无 |
 
 序号是**每主题**从 1 开始、只增不减；重复 `event_id` 幂等返回已有事件、不消耗序号。
+
+事件沿用原有的 `__events__` 主题映射。打开 Core 时逐条按 `EventEnvelope` 校验，遇到格式错误、
+主题错位、重复 ID 或序号回退会抛出 `EventError`。后端读取异常也会传给调用方。
+
+`subscription.poll(limit=100)` 返回下一批连续事件，并将 `cursor` 推至本批末尾。空批次不推进游标。宿主处理成功后自行保存游标，失败时按上一次成功的序号重建订阅。订阅不启动线程或网络监听。历史被裁剪、当前游标无法连续读取时抛出 `SequenceViolation`。宿主可从任务快照核对进度再订阅。
+
+```python
+from pyvdisk.protocol.topics import topic_for
+
+progress = core.events.subscribe(topic_for("task_progress"), after_seq=0)
+for event in progress.poll():
+    print(event.task_id, event.type)
+```
+
+`core.tasks.run` 和 `core.tasks.resume` 向同一个进度主题发布事件。独立业务示例见 [task_observer.py](../examples/task_observer.py)。设备端可以调用 `core.devices.set_capabilities` 更新发现列表，设备生命周期保持不变，策略仍由宿主配置。
+
+事件存储保留按主题的映射。存在多个主题或截断时，保留空字符串键保存跨主题顺序和已裁剪的序号。新版本可读取旧映射。旧映射没有记录的跨主题顺序无法追溯，旧版读取器也可能拒绝新元数据。通过 `core.events.topics()` 枚举主题。追加或裁剪写入失败时，内存索引保持原状，调用方可在修复存储后重试。
 
 ### 5.5 `core.context` — `ContextService`
 
@@ -383,6 +444,7 @@ def compile(self, *, device_id: Optional[str] = None,
 - 方法：`to_dict()`、`to_prompt_block()`（固定 6 段：身份 / 人格 / 当前意图 / 相关记忆 / 可用能力 / 约束）、
   `token_estimate()`（`max(1, len(to_prompt_block()) // 3)`）。
 - 未注册的 `device_id` 不报错，退化为 `body_context = {"device_type": "unknown", "available_capabilities": []}`。
+- `recent_events` 按读取顺序取设备游标之后的前 `event_limit` 条，设为 0 时跳过读取。
 - `context_version` 由输入指纹决定：同指纹复用同版本，新指纹在已发出最大版本上 `+1`。
 - 异常：`AgentCoreError`（无 identity）；`ContextError`（`memory_limit` / `event_limit` 为负数或非 int）。
 

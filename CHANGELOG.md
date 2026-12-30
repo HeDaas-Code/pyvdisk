@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+### Agent Core 订阅与设备发现
+
+- 增加 `core.events.subscribe`、`topics` 和 `core.devices.set_capabilities`，附独立库存看板示例。
+- 统一任务运行与恢复的进度主题，恢复事件跨主题顺序和截断游标，写入失败时不发布未保存事件。
+- 多主题或发生裁剪的 `__events__` 增加空键元数据。可导入旧映射，旧版读取器可能无法打开新镜像。
+
+### Agent Core 本地派发与事件回放
+- `core.tasks.run` 可以直接使用 `LocalDeviceAgent`。处理器收到步骤的 `input`，旧版 `handle` 继续支持 `payload`。
+- 修复离线响应被当作新请求补发的问题。补发按顺序取队首，发送失败时保留未发送项。
+- 上下文按 `event_limit` 取事件，移除固定的 20 条上限。单主题连续事件分页只复制当前页。
+- 事件恢复使用正式协议校验。无效记录会报错，后端读取异常会传给调用方。已有合法事件的存储格式保持不变。
+
 ### 进行中 — Agent Core P8 网络 adapter 第一切片
 - 新增可选标准库 TCP client/server、长度帧 session、hello/auth 握手、heartbeat 和最大帧拒绝。
 - 新增内存设备凭据的生成、验证、轮换与撤销，以及 `CoreRouter` 的显式 capability handler、设备绑定和幂等响应缓存。

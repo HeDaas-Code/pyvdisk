@@ -1,10 +1,8 @@
 """Local device body: an in-process capability host.
 
-The body owns no transport. It exposes a descriptor the registry can store and
-a :meth:`LocalDeviceAgent.handle` that turns a request envelope into a response
-envelope. ``pyvdisk.protocol.envelopes`` is deliberately not imported here: the
-returned :class:`LocalResponse` is a lightweight stand-in whose field names and
-``to_dict()`` output match the wire envelope so integration can swap it 1:1.
+Pass the device directly to ``core.tasks.run(..., transport=device)`` to
+dispatch validated requests in process. The original ``handle`` interface
+also accepts lightweight requests from local callers.
 """
 from __future__ import annotations
 
@@ -13,6 +11,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
 from ..core.records import DeviceRecord
+from ..protocol.envelopes import RequestEnvelope, ResponseEnvelope
 from .registry import DeviceRegistry
 
 
@@ -43,7 +42,7 @@ class CapabilitySpec:
 
 @dataclass
 class LocalResponse:
-    """Response envelope stand-in (same field names as ``ResponseEnvelope``)."""
+    """Legacy handle() result, including null fields in its dictionary."""
 
     request_id: str = ""
     status: str = "completed"
@@ -125,32 +124,63 @@ class LocalDeviceAgent:
         spec = self.capability(capability)
         return spec.handler(dict(payload or {}))
 
-    def handle(self, request: Any) -> LocalResponse:
-        """Turn a request envelope into a response envelope."""
-        request_id = str(_field(request, "request_id", "") or "")
-        capability = _field(request, "capability", None)
-        payload = _field(request, "payload", None)
-        payload = dict(payload or {}) if isinstance(payload, dict) else {}
-        self._event_seq += 1
+    def call(self, request: RequestEnvelope) -> ResponseEnvelope:
+        """Dispatch a protocol request to an explicitly registered local handler."""
+        request.validate()
 
-        def respond(status: str, output=None, error=None, started: Optional[float] = None) -> LocalResponse:
-            elapsed = 0.0 if started is None else (time.perf_counter() - started) * 1000.0
-            return LocalResponse(
+        def reject(code: str, message: str) -> ResponseEnvelope:
+            return ResponseEnvelope.rejected_response(
+                request.request_id, message, code=code, device_id=self.device_id,
+                event_seq=self._event_seq,
+            )
+
+        if request.agent_id != self.agent_id:
+            return reject("agent_mismatch", "request belongs to another agent")
+        if request.device_id not in (None, self.device_id):
+            return reject("device_mismatch", "request targets another device")
+        if request.expired():
+            return reject("deadline_exceeded", "request deadline has passed")
+        return self._execute(request.request_id, request.capability, dict(request.input)).validate()
+
+    def handle(self, request: Any) -> LocalResponse:
+        """Invoke a local handler, accepting legacy payload only when input is absent."""
+        if isinstance(request, dict) and "agent_id" in request and "input" in request:
+            request = RequestEnvelope.from_dict(request)
+        if isinstance(request, RequestEnvelope):
+            response = self.call(request)
+        else:
+            payload = _field(request, "input", _field(request, "payload"))
+            response = self._execute(
+                str(_field(request, "request_id") or ""),
+                _field(request, "capability"),
+                dict(payload) if isinstance(payload, dict) else {},
+            )
+        fields = vars(response).copy()
+        del fields["schema_version"]
+        return LocalResponse(**fields)
+
+    def _execute(self, request_id: str, capability: str, payload: Dict[str, Any]) -> ResponseEnvelope:
+        self._event_seq += 1
+        sequence = self._event_seq
+        started = time.perf_counter()
+
+        def respond(status: str, output=None, error=None) -> ResponseEnvelope:
+            elapsed = (time.perf_counter() - started) * 1000.0
+            return ResponseEnvelope(
                 request_id=request_id,
                 status=status,
                 output=output or {},
                 error=error,
-                metrics={"duration_ms": round(elapsed, 3), "event_seq": self._event_seq},
-                event_seq=self._event_seq,
+                metrics={"duration_ms": round(elapsed, 3), "event_seq": sequence},
+                event_seq=sequence,
                 device_id=self.device_id,
             )
 
-        started = time.perf_counter()
         if not isinstance(capability, str) or not self.has(capability):
             return respond("rejected", error={
                 "code": "unknown_capability",
                 "message": "device {0} has no capability {1!r}".format(self.device_id, capability),
-            }, started=started)
+            })
 
         spec = self._capabilities[capability]
         try:
@@ -160,14 +190,14 @@ class LocalDeviceAgent:
                 "code": "handler_error",
                 "message": str(exc),
                 "capability": capability,
-            }, started=started)
+            })
 
         if result is None:
             result = {}
         if not isinstance(result, dict):
             raise CapabilityError(
                 "capability {0!r} must return a dict, got {1}".format(capability, type(result).__name__))
-        return respond("completed", output=result, started=started)
+        return respond("completed", output=result)
 
 
 __all__ = ["CapabilityError", "CapabilitySpec", "LocalResponse", "LocalDeviceAgent"]
