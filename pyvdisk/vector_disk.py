@@ -96,22 +96,42 @@ class VectorDisk:
         self.vfs.mount()
         try:
             if not self.vfs.exists(VECTOR_MANIFEST): raise VectorDiskError("向量数据盘清单不存在")
-            for dirname in self.vfs.listdir(VECTOR_ROOT):
-                base = f"{VECTOR_ROOT}/{dirname}"
-                if not self.vfs.exists(base + "/config.json"): continue
-                cfg = self._read_json(base + "/config.json"); records = self._read_json(base + "/records.json")
-                digest = hashlib.sha256(_json_bytes(records)).hexdigest()
-                if cfg.get("records_checksum") and cfg["records_checksum"] != digest: raise VectorDiskError(f"向量记录校验失败: {cfg.get('name', dirname)}")
-                changed = not cfg.get("records_checksum"); cfg["records_checksum"] = digest
-                ok = self.vfs.exists(base + "/index.hnsw")
-                if ok and cfg.get("index_checksum"): ok = hashlib.sha256(self.vfs.read_file(base + "/index.hnsw")).hexdigest() == cfg["index_checksum"]
-                if not ok or cfg.get("index_generation", 0) != cfg.get("generation", 0):
-                    self._rebuild_index(cfg["name"], cfg, records); cfg["index_generation"] = cfg.get("generation", 0); cfg["index_checksum"] = hashlib.sha256(self.vfs.read_file(base + "/index.hnsw")).hexdigest(); changed = True
-                if changed: self._write_json(base + "/config.json", cfg)
+            self._mounted = True
+            self._repair_indexes()
         except Exception:
+            self._mounted = False
             self.vfs.close(); raise
-        self._mounted = True
         return self
+
+    def _repair_indexes(self) -> None:
+        """Validate collection records and rebuild missing or stale indexes."""
+        for dirname in self.vfs.listdir(VECTOR_ROOT):
+            base = f"{VECTOR_ROOT}/{dirname}"
+            if not self.vfs.exists(base + "/config.json"):
+                continue
+            cfg = self._read_json(base + "/config.json")
+            records = self._read_json(base + "/records.json")
+            digest = hashlib.sha256(_json_bytes(records)).hexdigest()
+            if cfg.get("records_checksum") and cfg["records_checksum"] != digest:
+                raise VectorDiskError(f"向量记录校验失败: {cfg.get('name', dirname)}")
+            changed = not cfg.get("records_checksum")
+            cfg["records_checksum"] = digest
+            ok = self.vfs.exists(base + "/index.hnsw")
+            if ok and cfg.get("index_checksum"):
+                ok = hashlib.sha256(self.vfs.read_file(base + "/index.hnsw")).hexdigest() == cfg["index_checksum"]
+            if not ok or cfg.get("index_generation", 0) != cfg.get("generation", 0):
+                self._rebuild_index(cfg["name"], cfg, records)
+                cfg["index_generation"] = cfg.get("generation", 0)
+                cfg["index_checksum"] = hashlib.sha256(self.vfs.read_file(base + "/index.hnsw")).hexdigest()
+                changed = True
+            if changed:
+                self._write_json(base + "/config.json", cfg)
+
+    def repair_indexes(self) -> None:
+        """Revalidate all collections on an already mounted shared VFS."""
+        with self._lock:
+            self._require_mounted()
+            self._repair_indexes()
 
     def close(self) -> None:
         if self._mounted:

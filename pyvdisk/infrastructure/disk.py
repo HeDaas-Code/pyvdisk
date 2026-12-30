@@ -624,7 +624,7 @@ class DataDisk:
                 m=self._read_json(self.MANIFEST,None)
                 if not isinstance(m,dict) or m.get("type") not in (self.FORMAT,"pyvdisk-unified"):
                     raise DataDiskError("not a PyVDisk data container")
-                self._vector_disk=_attach(VectorDisk,self.vfs,self._lock); self._log_disk=_attach(LogDisk,self.vfs,self._lock)
+                self._vector_disk=_attach(VectorDisk,self.vfs,self._lock); self._vector_disk.repair_indexes(); self._log_disk=_attach(LogDisk,self.vfs,self._lock)
                 self.fs=FileNamespace(self.vfs)
                 self.vector=self.vectors=VectorNamespace(self._vector_disk); self.vector_disk=self.vector
                 self.log=self.logs=LogNamespace(self._log_disk); self.log_disk=self.log
