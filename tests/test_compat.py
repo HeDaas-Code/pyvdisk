@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -93,6 +94,23 @@ def test_describe_follows_the_implementation_not_the_host(windows_emulation):
     assert info["locking"] == "msvcrt.locking"
     assert info["directory_fsync"] is False, "Windows cannot fsync a directory"
     assert info["uid_gid"] is False
+
+
+def test_kill_process_group_without_posix_signals(monkeypatch):
+    process = Mock()
+    monkeypatch.delattr(os, "killpg", raising=False)
+    compat.kill_process_group(process)
+    process.kill.assert_called_once_with()
+
+
+def test_kill_process_group_tolerates_child_exit(monkeypatch):
+    process = Mock(pid=123)
+    killpg = Mock(side_effect=ProcessLookupError)
+    monkeypatch.setattr(os, "killpg", killpg, raising=False)
+    monkeypatch.setattr(compat.signal, "SIGKILL", 9, raising=False)
+    compat.kill_process_group(process)
+    killpg.assert_called_once_with(process.pid, 9)
+    process.kill.assert_not_called()
 
 
 def test_uid_and_gid_are_integers():

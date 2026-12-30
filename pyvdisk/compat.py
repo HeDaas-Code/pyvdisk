@@ -38,6 +38,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+import signal
 import sys
 import threading
 import time
@@ -144,6 +145,17 @@ def describe() -> dict:
         "uid_gid": hasattr(os, "getuid") and hasattr(os, "getgid") and not windows,
         "symlinks": hasattr(os, "symlink"),
     }
+
+
+def kill_process_group(process) -> None:
+    """Stop a child started with start_new_session=IS_POSIX and its POSIX group."""
+    if hasattr(os, "killpg") and hasattr(signal, "SIGKILL"):
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass  # The group exited just before the timeout was handled.
+    else:
+        process.kill()
 
 
 # ---- positional IO -------------------------------------------------------
